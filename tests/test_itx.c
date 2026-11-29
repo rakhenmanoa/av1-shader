@@ -68,7 +68,6 @@ int main(int argc, char **argv)
         /* 1) génération des cas */
         int ncase = 0, cap = 19 * 17 * TRIALS + 19 * DC_FULL;
         Case *cases = calloc(cap, sizeof(Case));
-        size_t coef_total = 0, res_total = 0;
         for (int tx = 0; tx < 19; tx++)
             for (int txtp = 0; txtp < 17; txtp++) {
                 if (!dsp.f[tx][txtp]) continue;
@@ -102,8 +101,6 @@ int main(int argc, char **argv)
                         for (int i = 0; i < c->ncoef; i++)
                             if (rnd32() % 8 == 0) c->coef[i] = rrange(big / 4);
                     }
-                    coef_total += c->ncoef;
-                    res_total += w * h;
                 }
             }
 
