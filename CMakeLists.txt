@@ -26,7 +26,7 @@ endforeach()
 add_custom_target(shaders DEPENDS ${SPV_HEADERS})
 
 # --- Bibliothèque ------------------------------------------------------------
-add_library(av1gpu STATIC src/vk.c src/obu.c)
+add_library(av1gpu STATIC src/vk.c src/ivf.c src/getbits.c src/av1_parse.c)
 target_include_directories(av1gpu PUBLIC src ${CMAKE_BINARY_DIR})
 target_link_libraries(av1gpu PUBLIC Vulkan::Vulkan)
 add_dependencies(av1gpu shaders)
@@ -40,8 +40,19 @@ target_link_libraries(av1gpu-info av1gpu)
 set(DAV1D_LIB "" CACHE FILEPATH "libdav1d.a compilé avec -Denable_asm=false")
 if(DAV1D_LIB)
   find_package(Threads REQUIRED)
+  # en-têtes de dav1d : <source>/include et <build>/include (version.h générée)
+  get_filename_component(DAV1D_BUILD_DIR "${DAV1D_LIB}" DIRECTORY)   # build/src
+  get_filename_component(DAV1D_BUILD_DIR "${DAV1D_BUILD_DIR}" DIRECTORY)
+  get_filename_component(DAV1D_SRC_DIR "${DAV1D_BUILD_DIR}" DIRECTORY)
+  set(DAV1D_INCLUDES ${DAV1D_SRC_DIR}/include ${DAV1D_BUILD_DIR}/include)
+
   add_executable(test_itx tests/test_itx.c)
   target_link_libraries(test_itx av1gpu ${DAV1D_LIB} Threads::Threads m)
+
+  add_executable(test_parse tests/test_parse.c)
+  target_include_directories(test_parse PRIVATE ${DAV1D_INCLUDES})
+  target_link_libraries(test_parse av1gpu ${DAV1D_LIB} Threads::Threads m)
+
   enable_testing()
   add_test(NAME itx COMMAND test_itx)
 endif()
