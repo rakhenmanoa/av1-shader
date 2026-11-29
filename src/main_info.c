@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     }
     if (argc > 2) {
         VkCtx ctx;
-        if (vk_init(&ctx, 1) == 0) vk_destroy(&ctx);
+        if (vk_init(&ctx, 2) == 0) vk_destroy(&ctx);
     }
 
     IvfReader ivf;

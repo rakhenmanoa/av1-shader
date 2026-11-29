@@ -107,65 +107,85 @@ int main(int argc, char **argv)
                 }
             }
 
-        /* 2) envoi au GPU */
-        VkBuf bblk, bcoef, bres;
-        vk_buf_create(&ctx, &bblk, ncase * sizeof(TxBlock));
-        vk_buf_create(&ctx, &bcoef, coef_total * 4);
-        vk_buf_create(&ctx, &bres, res_total * 4);
-        TxBlock *blk = bblk.map;
-        int32_t *gcoef = bcoef.map;
-        size_t co = 0, ro = 0;
-        for (int i = 0; i < ncase; i++) {
-            Case *c = &cases[i];
-            blk[i] = (TxBlock){ (uint32_t)co, (uint32_t)ro, (uint32_t)TX_W[c->tx],
-                                (uint32_t)c->tx, (uint32_t)c->txtp, c->eob, 0, 0 };
-            memcpy(gcoef + co, c->coef, c->ncoef * 4);
-            co += c->ncoef;
-            ro += TX_W[c->tx] * TX_H[c->tx];
-        }
-        VkBuf *binds[3] = { &bblk, &bcoef, &bres };
-        vk_pipe_bind(&ctx, &pipe, binds);
-        struct { int32_t bdmax; uint32_t base; } pc = { bdmax, 0 };
-        double us = vk_dispatch_sync(&ctx, &pipe, &pc, ncase, 1, 1);
-
-        /* 3) référence dav1d et comparaison */
-        int32_t *gres = bres.map;
+        /* 2) GPU par lots : au plus 65535 workgroups par dispatch (limite garantie
+         * par Vulkan, celle d'Adreno) et des tampons de quelques dizaines de Mo,
+         * sous maxStorageBufferRange. */
+        const size_t MAX_BLOCKS = 65535, MAX_RES = 8u << 20;
         int fails = 0;
-        ro = 0;
-        for (int i = 0; i < ncase; i++) {
-            Case *c = &cases[i];
-            int w = TX_W[c->tx], h = TX_H[c->tx];
-            int ok = 1;
-            if (bd == 8) {
-                uint8_t dst[64 * 64];
-                int16_t cf[32 * 32];
-                for (int k = 0; k < w * h; k++) dst[k] = (uint8_t)c->pred[k];
-                for (int k = 0; k < c->ncoef; k++) cf[k] = (int16_t)c->coef[k];
-                ((itx8_fn)dsp.f[c->tx][c->txtp])(dst, w, cf, c->eob);
-                for (int k = 0; k < w * h && ok; k++) {
-                    int v = c->pred[k] + gres[ro + k];
-                    v = v < 0 ? 0 : v > bdmax ? bdmax : v;
-                    if (v != dst[k]) ok = 0;
-                }
-            } else {
-                uint16_t dst[64 * 64];
-                int32_t cf[32 * 32];
-                for (int k = 0; k < w * h; k++) dst[k] = (uint16_t)c->pred[k];
-                memcpy(cf, c->coef, c->ncoef * 4);
-                ((itx16_fn)dsp.f[c->tx][c->txtp])(dst, w * 2, cf, c->eob, bdmax);
-                for (int k = 0; k < w * h && ok; k++) {
-                    int v = c->pred[k] + gres[ro + k];
-                    v = v < 0 ? 0 : v > bdmax ? bdmax : v;
-                    if (v != dst[k]) ok = 0;
-                }
+        double us = 0;
+        for (int start = 0; start < ncase; ) {
+            int end = start;
+            size_t ncoef = 0, nres = 0;
+            while (end < ncase && (size_t)(end - start) < MAX_BLOCKS) {
+                size_t px = (size_t)TX_W[cases[end].tx] * TX_H[cases[end].tx];
+                if (nres + px > MAX_RES) break;
+                ncoef += cases[end].ncoef;
+                nres += px;
+                end++;
             }
-            if (!ok) {
-                fails++;
-                if (verbose || fails <= 10)
-                    fprintf(stderr, "  ÉCHEC %d bits : %s type %d eob %d\n",
-                            bd, TX_NAME[c->tx], c->txtp, c->eob);
+            VkBuf bblk, bcoef, bres;
+            if (vk_buf_create(&ctx, &bblk, (end - start) * sizeof(TxBlock)) ||
+                vk_buf_create(&ctx, &bcoef, ncoef * 4) ||
+                vk_buf_create(&ctx, &bres, nres * 4)) return 1;
+            TxBlock *blk = bblk.map;
+            int32_t *gcoef = bcoef.map;
+            size_t co = 0, ro = 0;
+            for (int i = start; i < end; i++) {
+                Case *c = &cases[i];
+                blk[i - start] = (TxBlock){ (uint32_t)co, (uint32_t)ro, (uint32_t)TX_W[c->tx],
+                                            (uint32_t)c->tx, (uint32_t)c->txtp, c->eob, 0, 0 };
+                memcpy(gcoef + co, c->coef, c->ncoef * 4);
+                co += c->ncoef;
+                ro += TX_W[c->tx] * TX_H[c->tx];
             }
-            ro += w * h;
+            VkBuf *binds[3] = { &bblk, &bcoef, &bres };
+            vk_pipe_bind(&ctx, &pipe, binds);
+            struct { int32_t bdmax; uint32_t base; } pc = { bdmax, 0 };
+            double t = vk_dispatch_sync(&ctx, &pipe, &pc, end - start, 1, 1);
+            if (t > 0) us += t;
+
+            /* 3) référence dav1d et comparaison */
+            int32_t *gres = bres.map;
+            ro = 0;
+            for (int i = start; i < end; i++) {
+                Case *c = &cases[i];
+                int w = TX_W[c->tx], h = TX_H[c->tx];
+                int ok = 1;
+                if (bd == 8) {
+                    uint8_t dst[64 * 64];
+                    int16_t cf[32 * 32];
+                    for (int k = 0; k < w * h; k++) dst[k] = (uint8_t)c->pred[k];
+                    for (int k = 0; k < c->ncoef; k++) cf[k] = (int16_t)c->coef[k];
+                    ((itx8_fn)dsp.f[c->tx][c->txtp])(dst, w, cf, c->eob);
+                    for (int k = 0; k < w * h && ok; k++) {
+                        int v = c->pred[k] + gres[ro + k];
+                        v = v < 0 ? 0 : v > bdmax ? bdmax : v;
+                        if (v != dst[k]) ok = 0;
+                    }
+                } else {
+                    uint16_t dst[64 * 64];
+                    int32_t cf[32 * 32];
+                    for (int k = 0; k < w * h; k++) dst[k] = (uint16_t)c->pred[k];
+                    memcpy(cf, c->coef, c->ncoef * 4);
+                    ((itx16_fn)dsp.f[c->tx][c->txtp])(dst, w * 2, cf, c->eob, bdmax);
+                    for (int k = 0; k < w * h && ok; k++) {
+                        int v = c->pred[k] + gres[ro + k];
+                        v = v < 0 ? 0 : v > bdmax ? bdmax : v;
+                        if (v != dst[k]) ok = 0;
+                    }
+                }
+                if (!ok) {
+                    fails++;
+                    if (verbose || fails <= 10)
+                        fprintf(stderr, "  ÉCHEC %d bits : %s type %d eob %d\n",
+                                bd, TX_NAME[c->tx], c->txtp, c->eob);
+                }
+                ro += w * h;
+            }
+            vk_buf_destroy(&ctx, &bblk);
+            vk_buf_destroy(&ctx, &bcoef);
+            vk_buf_destroy(&ctx, &bres);
+            start = end;
         }
         printf("%2d bits : %d blocs testés, %d échecs  (GPU %.0f µs)\n", bd, ncase, fails, us);
         total_fail += fails;
@@ -173,9 +193,6 @@ int main(int argc, char **argv)
 
         for (int i = 0; i < ncase; i++) { free(cases[i].coef); free(cases[i].pred); }
         free(cases);
-        vk_buf_destroy(&ctx, &bblk);
-        vk_buf_destroy(&ctx, &bcoef);
-        vk_buf_destroy(&ctx, &bres);
     }
 
     vk_pipe_destroy(&ctx, &pipe);

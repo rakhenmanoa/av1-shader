@@ -18,13 +18,18 @@ typedef struct VkCtx {
     VkPhysicalDeviceProperties props;
     VkQueryPool tsq;
     float ts_period_ns;
+    /* GPU dédié (NVIDIA, AMD...) : les tampons vivent en VRAM et passent par
+     * une copie de transit. GPU intégré (Adreno, Intel) : accès direct. */
+    int use_staging;
 } VkCtx;
 
 typedef struct VkBuf {
-    VkBuffer buf;
+    VkBuffer buf;          /* tampon lu/écrit par les shaders */
     VkDeviceMemory mem;
     VkDeviceSize size;
-    void *map; /* mémoire visible par l'hôte (mémoire unifiée sur mobile) */
+    void *map;             /* vue CPU (directe, ou tampon de transit) */
+    VkBuffer stg;          /* tampon de transit (GPU dédié seulement) */
+    VkDeviceMemory stg_mem;
 } VkBuf;
 
 typedef struct VkPipe {
@@ -35,6 +40,7 @@ typedef struct VkPipe {
     VkDescriptorSet set;
     uint32_t nbind;
     uint32_t pc_size;
+    VkBuf *bound[16];
 } VkPipe;
 
 int  vk_init(VkCtx *ctx, int verbose);
@@ -48,7 +54,8 @@ int  vk_pipe_create(VkCtx *ctx, VkPipe *p, const uint32_t *spirv, size_t spirv_b
 void vk_pipe_bind(VkCtx *ctx, VkPipe *p, VkBuf *const *bufs);
 void vk_pipe_destroy(VkCtx *ctx, VkPipe *p);
 
-/* Lance un dispatch et attend la fin. Retourne le temps GPU en µs (ou -1). */
+/* Lance un dispatch et attend la fin. Sur GPU dédié, les tampons liés sont
+ * envoyés en VRAM avant et relus après. Retourne le temps GPU en µs (ou -1). */
 double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
                         uint32_t gx, uint32_t gy, uint32_t gz);
 

@@ -24,6 +24,28 @@ ninja -C build
 ./build/av1gpu-info video.ivf --gpu
 ```
 
+## GPU pris en charge
+
+Tout pilote Vulkan 1.1 : Turnip (Adreno), NVIDIA (pilote propriétaire ou NVK),
+RADV (AMD), ANV (Intel), llvmpipe (CPU, pour tester).
+
+- **GPU intégré** (Adreno, Intel) : le CPU et le GPU partagent la même
+  mémoire, aucune copie.
+- **GPU dédié** (NVIDIA, AMD) : les données sont placées en VRAM, et les
+  copies se font automatiquement avant et après le calcul.
+- **Portable avec deux GPU** (Intel + NVIDIA) : le GPU dédié est choisi
+  automatiquement.
+
+Variables d'environnement :
+
+| Variable           | Effet                                                    |
+|--------------------|----------------------------------------------------------|
+| `AV1GPU_DEVICE=n`  | force le GPU n (liste affichée par `av1gpu-info x.ivf --gpu`) |
+| `AV1GPU_STAGING=1` | force le mode VRAM + copies (`0` : mémoire partagée)     |
+
+Sur NVIDIA, vérifier que Vulkan voit la carte : `vulkaninfo --summary`
+(paquet `vulkan-tools`, et `nvidia-utils` pour le pilote propriétaire).
+
 ## Test bit-exact contre dav1d
 
 ```sh

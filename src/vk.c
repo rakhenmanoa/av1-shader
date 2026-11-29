@@ -30,26 +30,41 @@ int vk_init(VkCtx *ctx, int verbose)
     VkPhysicalDevice *devs = calloc(n, sizeof(*devs));
     vkEnumeratePhysicalDevices(ctx->instance, &n, devs);
 
-    /* Préférence : GPU intégré/discret, sinon le premier (ex. llvmpipe) */
-    int best = 0;
+    /* Préférence : GPU dédié (ex. NVIDIA d'un portable Optimus), puis intégré,
+     * puis le reste (llvmpipe). AV1GPU_DEVICE=<n> force un GPU. */
+    static const int score[] = {
+        [VK_PHYSICAL_DEVICE_TYPE_OTHER] = 0, [VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU] = 2,
+        [VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU] = 3, [VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU] = 1,
+        [VK_PHYSICAL_DEVICE_TYPE_CPU] = 0,
+    };
+    int best = 0, best_score = -1;
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties pr;
         vkGetPhysicalDeviceProperties(devs[i], &pr);
-        if (pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
-            pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { best = i; break; }
+        int sc = pr.deviceType <= VK_PHYSICAL_DEVICE_TYPE_CPU ? score[pr.deviceType] : 0;
+        if (verbose > 1)
+            fprintf(stderr, "  [%u] %s\n", i, pr.deviceName);
+        if (sc > best_score) { best = i; best_score = sc; }
     }
     const char *env = getenv("AV1GPU_DEVICE");
-    if (env && atoi(env) < (int)n) best = atoi(env);
+    if (env && atoi(env) >= 0 && atoi(env) < (int)n) best = atoi(env);
     ctx->phys = devs[best];
     free(devs);
 
     vkGetPhysicalDeviceProperties(ctx->phys, &ctx->props);
     vkGetPhysicalDeviceMemoryProperties(ctx->phys, &ctx->memprops);
     ctx->ts_period_ns = ctx->props.limits.timestampPeriod;
+
+    /* GPU dédié : données en VRAM + copie de transit. AV1GPU_STAGING=0/1 force. */
+    ctx->use_staging = ctx->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    env = getenv("AV1GPU_STAGING");
+    if (env) ctx->use_staging = atoi(env) != 0;
+
     if (verbose)
-        fprintf(stderr, "GPU : %s (Vulkan %u.%u)\n", ctx->props.deviceName,
+        fprintf(stderr, "GPU : %s (Vulkan %u.%u, mémoire %s)\n", ctx->props.deviceName,
                 VK_VERSION_MAJOR(ctx->props.apiVersion),
-                VK_VERSION_MINOR(ctx->props.apiVersion));
+                VK_VERSION_MINOR(ctx->props.apiVersion),
+                ctx->use_staging ? "VRAM + transit" : "partagée");
 
     vkGetPhysicalDeviceQueueFamilyProperties(ctx->phys, &n, NULL);
     VkQueueFamilyProperties *qf = calloc(n, sizeof(*qf));
@@ -120,42 +135,70 @@ static int find_mem(VkCtx *ctx, uint32_t bits, VkMemoryPropertyFlags want)
     return -1;
 }
 
+static int alloc_buffer(VkCtx *ctx, VkDeviceSize size, VkBufferUsageFlags usage,
+                        int host, VkBuffer *buf, VkDeviceMemory *mem)
+{
+    VkBufferCreateInfo bci = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = size, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    VKCHECK(vkCreateBuffer(ctx->dev, &bci, NULL, buf));
+    VkMemoryRequirements mr;
+    vkGetBufferMemoryRequirements(ctx->dev, *buf, &mr);
+    int mt;
+    if (host) {
+        /* Mémoire unifiée (Adreno, Intel) : host-visible + device-local existe */
+        mt = ctx->use_staging ? -1 :
+             find_mem(ctx, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (mt < 0) /* transit : mémoire système mise en cache côté CPU si possible */
+            mt = find_mem(ctx, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        if (mt < 0)
+            mt = find_mem(ctx, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    } else {
+        mt = find_mem(ctx, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
+    if (mt < 0) { fprintf(stderr, "Aucun type de mémoire adapté\n"); return -1; }
+    VkMemoryAllocateInfo mai = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt,
+    };
+    VKCHECK(vkAllocateMemory(ctx->dev, &mai, NULL, mem));
+    VKCHECK(vkBindBufferMemory(ctx->dev, *buf, *mem, 0));
+    return 0;
+}
+
 int vk_buf_create(VkCtx *ctx, VkBuf *b, VkDeviceSize size)
 {
     memset(b, 0, sizeof(*b));
     if (size == 0) size = 4;
     b->size = size;
-    VkBufferCreateInfo bci = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = size,
-        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-    };
-    VKCHECK(vkCreateBuffer(ctx->dev, &bci, NULL, &b->buf));
-    VkMemoryRequirements mr;
-    vkGetBufferMemoryRequirements(ctx->dev, b->buf, &mr);
-    /* Sur Adreno / mémoire unifiée, host-visible + device-local existe souvent */
-    int mt = find_mem(ctx, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (mt < 0)
-        mt = find_mem(ctx, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt < 0) { fprintf(stderr, "Pas de mémoire host-visible\n"); return -1; }
-    VkMemoryAllocateInfo mai = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt,
-    };
-    VKCHECK(vkAllocateMemory(ctx->dev, &mai, NULL, &b->mem));
-    VKCHECK(vkBindBufferMemory(ctx->dev, b->buf, b->mem, 0));
-    VKCHECK(vkMapMemory(ctx->dev, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map));
+    const VkBufferUsageFlags xfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (ctx->use_staging) {
+        if (alloc_buffer(ctx, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | xfer, 0, &b->buf, &b->mem) ||
+            alloc_buffer(ctx, size, xfer, 1, &b->stg, &b->stg_mem))
+            return -1;
+        VKCHECK(vkMapMemory(ctx->dev, b->stg_mem, 0, VK_WHOLE_SIZE, 0, &b->map));
+    } else {
+        if (alloc_buffer(ctx, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | xfer, 1, &b->buf, &b->mem))
+            return -1;
+        VKCHECK(vkMapMemory(ctx->dev, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map));
+    }
     return 0;
 }
 
 void vk_buf_destroy(VkCtx *ctx, VkBuf *b)
 {
     if (!b->buf) return;
-    vkUnmapMemory(ctx->dev, b->mem);
+    if (b->stg) {
+        vkUnmapMemory(ctx->dev, b->stg_mem);
+        vkDestroyBuffer(ctx->dev, b->stg, NULL);
+        vkFreeMemory(ctx->dev, b->stg_mem, NULL);
+    } else {
+        vkUnmapMemory(ctx->dev, b->mem);
+    }
     vkDestroyBuffer(ctx->dev, b->buf, NULL);
     vkFreeMemory(ctx->dev, b->mem, NULL);
     memset(b, 0, sizeof(*b));
@@ -217,6 +260,7 @@ void vk_pipe_bind(VkCtx *ctx, VkPipe *p, VkBuf *const *bufs)
     VkDescriptorBufferInfo bi[16];
     VkWriteDescriptorSet w[16];
     for (uint32_t i = 0; i < p->nbind; i++) {
+        p->bound[i] = bufs[i];
         bi[i] = (VkDescriptorBufferInfo){ bufs[i]->buf, 0, VK_WHOLE_SIZE };
         w[i] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -253,6 +297,26 @@ double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     vkBeginCommandBuffer(cb, &cbbi);
+
+    /* GPU dédié : transit -> VRAM avant le calcul */
+    int staged = 0;
+    for (uint32_t i = 0; i < p->nbind; i++) {
+        VkBuf *b = p->bound[i];
+        if (!b || !b->stg) continue;
+        VkBufferCopy rg = { 0, 0, b->size };
+        vkCmdCopyBuffer(cb, b->stg, b->buf, 1, &rg);
+        staged = 1;
+    }
+    if (staged) {
+        VkMemoryBarrier up = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        };
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &up, 0, NULL, 0, NULL);
+    }
+
     if (ctx->tsq) {
         vkCmdResetQueryPool(cb, ctx->tsq, 0, 2);
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->tsq, 0);
@@ -264,12 +328,28 @@ double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
     vkCmdDispatch(cb, gx, gy, gz);
     if (ctx->tsq)
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx->tsq, 1);
+    if (staged) {
+        /* VRAM -> transit après le calcul, pour que le CPU lise les résultats */
+        VkMemoryBarrier down = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        };
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 1, &down, 0, NULL, 0, NULL);
+        for (uint32_t i = 0; i < p->nbind; i++) {
+            VkBuf *b = p->bound[i];
+            if (!b || !b->stg) continue;
+            VkBufferCopy rg = { 0, 0, b->size };
+            vkCmdCopyBuffer(cb, b->buf, b->stg, 1, &rg);
+        }
+    }
     VkMemoryBarrier mb = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
     };
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                         0, 1, &mb, 0, NULL, 0, NULL);
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     vkEndCommandBuffer(cb);
 
     VkFence fence;
