@@ -1,0 +1,156 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/*
+ * av1gpu — transformées inverses AV1 (toutes tailles 4x4..64x64, 16 types + WHT)
+ *
+ * Un workgroup = un bloc de transformée.
+ *   passe 1 : une invocation par ligne (≤ 32 lignes non nulles)
+ *   passe 2 : une invocation par colonne (≤ 64 colonnes)
+ * La sortie est le résidu final (après le >>4), que l'étage de
+ * reconstruction ajoute à la prédiction.
+ *
+ * Bit-exact avec dav1d (voir tests/test_itx.c).
+ */
+
+layout(local_size_x = 64) in;
+
+struct TxBlock {
+    uint coef_off;   // position dans coef[] (disposition dav1d : coef[y + x*sh])
+    uint res_off;    // position du pixel (0,0) dans res[]
+    uint res_stride; // en éléments
+    uint tx;         // enum RectTxfmSize (ordre de la spec AV1)
+    uint txtp;       // enum TxfmType (ordre de la spec), 16 = WHT_WHT
+    int  eob;        // 0 => chemin "DC seul" si DCT_DCT
+    uint pad0, pad1;
+};
+
+layout(std430, set = 0, binding = 0) readonly  buffer Blocks { TxBlock blk[]; };
+layout(std430, set = 0, binding = 1) readonly  buffer Coefs  { int coef[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Resid  { int res[]; };
+
+layout(push_constant) uniform PC {
+    int bitdepth_max;  // 255, 1023 ou 4095
+    uint block_base;   // premier bloc de ce dispatch
+} pc;
+
+shared int T[64 * 64];
+
+#include "itx_1d.glsl"
+
+//                            4x4 8x8 16  32  64 4x8 8x4 8x16 16x8 16x32 32x16 32x64 64x32 4x16 16x4 8x32 32x8 16x64 64x16
+const int TX_LW[19]    = int[](0,  1,  2,  3,  4,  0,  1,  1,   2,   2,    3,    3,    4,    0,   2,   1,   3,   2,    4);
+const int TX_LH[19]    = int[](0,  1,  2,  3,  4,  1,  0,  2,   1,   3,    2,    4,    3,    2,   0,   3,   1,   4,    2);
+const int TX_SHIFT[19] = int[](0,  1,  2,  2,  2,  0,  0,  1,   1,   1,    1,    1,    1,    1,   1,   2,   2,   2,    2);
+
+// Type 1D horizontal (lignes) / vertical (colonnes) par TxfmType.
+// 0 = DCT, 1 = ADST, 2 = IDENTITY, 3 = FLIPADST
+const int H_TYPE[16] = int[](0, 0, 1, 1, 0, 3, 3, 3, 1, 2, 2, 0, 2, 1, 2, 3);
+const int V_TYPE[16] = int[](0, 1, 0, 1, 3, 0, 3, 1, 3, 2, 0, 2, 1, 2, 3, 2);
+
+void run1d(int lsz, int type, int c, int stride, int mn, int mx)
+{
+    if (lsz == 0) {
+        if      (type == 0) inv_dct4_1d_c(c, stride, mn, mx);
+        else if (type == 1) inv_adst4_1d_c(c, stride, mn, mx);
+        else if (type == 2) inv_identity4_1d_c(c, stride, mn, mx);
+        else                inv_flipadst4_1d_c(c, stride, mn, mx);
+    } else if (lsz == 1) {
+        if      (type == 0) inv_dct8_1d_c(c, stride, mn, mx);
+        else if (type == 1) inv_adst8_1d_c(c, stride, mn, mx);
+        else if (type == 2) inv_identity8_1d_c(c, stride, mn, mx);
+        else                inv_flipadst8_1d_c(c, stride, mn, mx);
+    } else if (lsz == 2) {
+        if      (type == 0) inv_dct16_1d_c(c, stride, mn, mx);
+        else if (type == 1) inv_adst16_1d_c(c, stride, mn, mx);
+        else if (type == 2) inv_identity16_1d_c(c, stride, mn, mx);
+        else                inv_flipadst16_1d_c(c, stride, mn, mx);
+    } else if (lsz == 3) {
+        if (type == 0) inv_dct32_1d_c(c, stride, mn, mx);
+        else           inv_identity32_1d_c(c, stride, mn, mx);
+    } else {
+        inv_dct64_1d_c(c, stride, mn, mx);
+    }
+}
+
+void main()
+{
+    TxBlock b = blk[pc.block_base + gl_WorkGroupID.x];
+    int tid  = int(gl_LocalInvocationID.x);
+    int tx   = int(b.tx);
+    int txtp = int(b.txtp);
+    int lw = TX_LW[tx], lh = TX_LH[tx];
+    int w = 4 << lw, h = 4 << lh;
+    int co = int(b.coef_off);
+    int ro = int(b.res_off), rs = int(b.res_stride);
+
+    // Lossless : Walsh-Hadamard 4x4
+    if (txtp == 16) {
+        if (tid < 4) {
+            for (int x = 0; x < 4; x++)
+                T[tid * 4 + x] = coef[co + tid + x * 4] >> 2;
+            dav1d_inv_wht4_1d_c(tid * 4, 1);
+        }
+        barrier();
+        if (tid < 4)
+            dav1d_inv_wht4_1d_c(tid, 4);
+        barrier();
+        if (tid < 16)
+            res[ro + (tid >> 2) * rs + (tid & 3)] = T[tid];
+        return;
+    }
+
+    bool rect2 = (w * 2 == h) || (h * 2 == w);
+    int shift = TX_SHIFT[tx];
+    int rnd = (1 << shift) >> 1;
+
+    // Chemin rapide DC seul (identique au calcul complet pour DCT_DCT)
+    if (txtp == 0 && b.eob == 0) {
+        int dc = coef[co];
+        if (rect2) dc = (dc * 181 + 128) >> 8;
+        dc = (dc * 181 + 128) >> 8;
+        dc = (dc + rnd) >> shift;
+        dc = (dc * 181 + 128 + 2048) >> 12;
+        for (int i = tid; i < w * h; i += 64)
+            res[ro + (i >> (lw + 2)) * rs + (i & (w - 1))] = dc;
+        return;
+    }
+
+    int sh = min(h, 32), sw = min(w, 32);
+    int row_min, col_min;
+    if (pc.bitdepth_max == 255) {
+        row_min = -32768;
+        col_min = -32768;
+    } else {
+        row_min = int(~uint(pc.bitdepth_max) << 7);
+        col_min = int(~uint(pc.bitdepth_max) << 5);
+    }
+    int row_max = ~row_min, col_max = ~col_min;
+
+    // Passe 1 : lignes (transformée horizontale)
+    if (tid < sh) {
+        int base = tid * w;
+        for (int x = 0; x < w; x++) {
+            int v = 0;
+            if (x < sw) {
+                v = coef[co + tid + x * sh];
+                if (rect2) v = (v * 181 + 128) >> 8;
+            }
+            T[base + x] = v;
+        }
+        run1d(lw, H_TYPE[txtp], base, 1, row_min, row_max);
+        for (int x = 0; x < w; x++)
+            T[base + x] = clamp((T[base + x] + rnd) >> shift, col_min, col_max);
+    } else if (tid < h) {
+        for (int x = 0; x < w; x++)
+            T[tid * w + x] = 0;
+    }
+    barrier();
+
+    // Passe 2 : colonnes (transformée verticale)
+    if (tid < w)
+        run1d(lh, V_TYPE[txtp], tid, w, col_min, col_max);
+    barrier();
+
+    for (int i = tid; i < w * h; i += 64)
+        res[ro + (i >> (lw + 2)) * rs + (i & (w - 1))] = (T[i] + 8) >> 4;
+}

@@ -1,0 +1,55 @@
+/* av1gpu — petit runtime Vulkan compute */
+#ifndef AV1GPU_VK_H
+#define AV1GPU_VK_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <vulkan/vulkan.h>
+
+typedef struct VkCtx {
+    VkInstance instance;
+    VkPhysicalDevice phys;
+    VkDevice dev;
+    VkQueue queue;
+    uint32_t qfam;
+    VkCommandPool cmdpool;
+    VkDescriptorPool dpool;
+    VkPhysicalDeviceMemoryProperties memprops;
+    VkPhysicalDeviceProperties props;
+    VkQueryPool tsq;
+    float ts_period_ns;
+} VkCtx;
+
+typedef struct VkBuf {
+    VkBuffer buf;
+    VkDeviceMemory mem;
+    VkDeviceSize size;
+    void *map; /* mémoire visible par l'hôte (mémoire unifiée sur mobile) */
+} VkBuf;
+
+typedef struct VkPipe {
+    VkShaderModule module;
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout layout;
+    VkPipeline pipe;
+    VkDescriptorSet set;
+    uint32_t nbind;
+    uint32_t pc_size;
+} VkPipe;
+
+int  vk_init(VkCtx *ctx, int verbose);
+void vk_destroy(VkCtx *ctx);
+
+int  vk_buf_create(VkCtx *ctx, VkBuf *b, VkDeviceSize size);
+void vk_buf_destroy(VkCtx *ctx, VkBuf *b);
+
+int  vk_pipe_create(VkCtx *ctx, VkPipe *p, const uint32_t *spirv, size_t spirv_bytes,
+                    uint32_t nbind, uint32_t pc_size);
+void vk_pipe_bind(VkCtx *ctx, VkPipe *p, VkBuf *const *bufs);
+void vk_pipe_destroy(VkCtx *ctx, VkPipe *p);
+
+/* Lance un dispatch et attend la fin. Retourne le temps GPU en µs (ou -1). */
+double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
+                        uint32_t gx, uint32_t gy, uint32_t gz);
+
+#endif
