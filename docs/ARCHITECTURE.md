@@ -68,8 +68,9 @@ les en-têtes. Tout le travail lourd, entropie comprise, est sur le GPU.
 |-------|-------------------------------------------------------------|-------------|
 | 0     | Runtime Vulkan, démux IVF/OBU, en-tête de séquence          | ✅ fait     |
 | 1     | Transformées inverses, 19 tailles × 16 types + WHT, 8/10 b  | ✅ bit-exact|
-| 2     | En-tête de trame complet (quant, segmentation, filtres, tuiles) | à faire |
-| 3     | Shader entropie : msac + CDF + syntaxe **intra seulement**  | à faire     |
+| 2     | En-tête de trame complet (quant, segmentation, filtres, tuiles) | ✅ identique à dav1d |
+| 3a    | Décodeur arithmétique (msac) en GLSL                        | ✅ bit-exact|
+| 3b    | Tables de CDF par défaut + syntaxe **intra seulement** en shader | à faire |
 | 4     | Prédiction intra (directionnelle, smooth, paeth, CFL, palette, filter-intra) en front d'onde | à faire |
 | 5     | Deblocking + CDEF + loop restoration → **1re image clé décodée** | à faire |
 | 6     | Inter : syntaxe + MC 8-tap, compound, OBMC, warped, refmvs  | à faire     |
@@ -77,6 +78,22 @@ les en-têtes. Tout le travail lourd, entropie comprise, est sur le GPU.
 | 8     | Optimisation Adreno : regrouper les petits blocs, int16, sous-groupes | à faire |
 
 Chaque étape finit par un test qui compare au résultat de dav1d.
+
+## Décodeur arithmétique (msac) en shader
+
+`shaders/msac.glsl` est le portage de `dav1d/src/msac.c` avec une fenêtre de
+**32 bits** au lieu de 64 : tous les GPU ont des entiers 32 bits natifs,
+alors que les entiers 64 bits sont émulés sur Adreno. C'est la variante que
+dav1d utilise sur les processeurs 32 bits.
+
+Les deux fenêtres donnent les mêmes symboles tant que le décodeur lit à
+l'intérieur des données. Elles ne diffèrent qu'au-delà, ce qui n'arrive
+qu'avec un flux invalide (l'encodeur garantit assez de bits par tuile).
+Le test compare donc les symboles jusqu'à la fin des données.
+
+Les boucles sont écrites en `for` bornées plutôt qu'en `do/while` :
+llvmpipe plantait sur la forme d'origine en flot divergent, et la forme
+bornée est plus simple pour tous les compilateurs de shaders.
 
 ## Choix techniques
 

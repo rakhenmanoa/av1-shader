@@ -3,10 +3,14 @@
 Décodeur AV1 dont tout le travail lourd tourne en **shaders Vulkan compute**.
 Le CPU ne lit que le conteneur et les en-têtes.
 
-**État : étapes 0 et 1 sur 8.** Ça ne décode pas encore de vidéo.
-Fait : le runtime Vulkan, l'analyse IVF/OBU et les transformées inverses
-AV1 complètes, vérifiées bit à bit contre dav1d. Voir
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le plan complet.
+**État : ça ne décode pas encore de vidéo.** Fait, et vérifié contre dav1d :
+
+- runtime Vulkan (GPU intégrés et dédiés : Adreno, Intel, NVIDIA, AMD) ;
+- analyse complète des en-têtes de séquence et de trame, découpage des tuiles ;
+- décodeur arithmétique AV1 (msac) en shader ;
+- transformées inverses AV1 complètes en shader.
+
+Voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le plan complet.
 
 ## Dépendances
 
@@ -42,6 +46,7 @@ Variables d'environnement :
 |--------------------|----------------------------------------------------------|
 | `AV1GPU_DEVICE=n`  | force le GPU n (liste affichée par `av1gpu-info x.ivf --gpu`) |
 | `AV1GPU_STAGING=1` | force le mode VRAM + copies (`0` : mémoire partagée)     |
+| `AV1GPU_ROBUST=1`  | neutralise les accès hors limites (débogage des shaders) |
 
 Sur NVIDIA, vérifier que Vulkan voit la carte : `vulkaninfo --summary`
 (paquet `vulkan-tools`, et `nvidia-utils` pour le pilote propriétaire).
@@ -57,28 +62,34 @@ cd ..
 cmake -S . -B build -G Ninja -DDAV1D_LIB=$PWD/dav1d/build/src/libdav1d.a
 ninja -C build
 ./build/test_itx
+./build/test_msac
+./build/test_parse video1.ivf video2.ivf ...
 ```
 
-Résultat attendu :
+| Test         | Vérifie                                                         |
+|--------------|-----------------------------------------------------------------|
+| `test_itx`   | transformées inverses : 549 366 blocs, 8 et 10 bits             |
+| `test_msac`  | décodeur arithmétique : ~4,7 millions de symboles + état des CDF |
+| `test_parse` | en-têtes de séquence et de trame, image par image, contre libdav1d |
 
-```
- 8 bits : 274683 blocs testés, 0 échecs
-10 bits : 274683 blocs testés, 0 échecs
-RÉSULTAT : bit-exact (0 échecs / 549366)
-```
+Chaque test affiche `RÉSULTAT : bit-exact` (ou `tous les en-têtes identiques`)
+quand tout correspond.
 
 ## Arborescence
 
 ```
 shaders/itx.comp        transformées 2D (pilote), un workgroup par bloc
 shaders/itx_1d.glsl     transformées 1D, GÉNÉRÉ depuis dav1d par tools/gen_itx_glsl.py
+shaders/msac.glsl       décodeur arithmétique AV1
 src/vk.c                runtime Vulkan compute minimal
-src/obu.c               IVF, OBU, en-tête de séquence, début d'en-tête de trame
-src/main_info.c         outil av1gpu-info
-tests/test_itx.c        comparaison avec dav1d
+src/ivf.c               lecture des fichiers IVF
+src/av1_parse.c         en-têtes de séquence et de trame, tuiles (porté de dav1d)
+src/main_info.c         outil av1gpu-info (-v : une ligne par trame)
+tests/                  comparaisons avec dav1d
 ```
 
 ## Licence
 
-Code dérivé de dav1d (`shaders/itx_1d.glsl`) : licence BSD-2 de VideoLAN,
-reproduite en tête du fichier.
+Code dérivé de dav1d (`shaders/itx_1d.glsl`, `shaders/msac.glsl`,
+`src/av1_parse.c`, `src/getbits.*`, `src/av1_headers.h`) : licence BSD-2 de
+VideoLAN, reproduite en tête des fichiers.

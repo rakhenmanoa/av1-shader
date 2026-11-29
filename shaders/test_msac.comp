@@ -1,0 +1,73 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/*
+ * Banc de test du décodeur arithmétique : chaque invocation décode une suite
+ * d'opérations pseudo-aléatoires (même générateur que tests/test_msac.c) sur
+ * son propre flux d'octets aléatoires, avec ses propres CDF.
+ */
+layout(local_size_x = 64) in;
+
+struct Stream {
+    uint data_off, data_len, seed, disable_update;
+    uint cdf_off, nops, out_off, pad;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer Data    { uint data[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Streams { Stream st[]; };
+layout(std430, set = 0, binding = 2)          buffer Cdfs    { uint cdfs[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer Out    { uint outv[]; };
+
+layout(push_constant) uniform PC { uint nstreams; } pc;
+
+#define MSAC_DATA data
+#define MSAC_CDF  cdfs
+#include "msac.glsl"
+
+uint rng_state;
+uint rnd()
+{
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 17;
+    rng_state ^= rng_state << 5;
+    return rng_state;
+}
+
+void main()
+{
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.nstreams) return;
+    Stream S = st[id];
+    rng_state = S.seed;
+
+    Msac s;
+    msac_init(s, S.data_off, S.data_len, S.disable_update != 0u);
+
+    for (uint i = 0u; i < S.nops; i++) {
+        uint type = rnd() % 6u;
+        uint slot = rnd() % 32u;
+        uint n = slot % 15u + 1u;
+        uint cdf = S.cdf_off + slot * 16u;
+        uint v;
+        if (type <= 1u) {
+            v = msac_decode_symbol_adapt(s, cdf, n);
+        } else if (type == 2u) {
+            if (n == 1u)      v = msac_decode_bool_adapt(s, cdf);
+            else if (n == 3u) v = msac_decode_hi_tok(s, cdf);
+            else              v = msac_decode_symbol_adapt(s, cdf, n);
+        } else if (type == 3u) {
+            v = msac_decode_bool_equi(s);
+        } else if (type == 4u) {
+            v = msac_decode_bool(s, rnd() % 32768u);
+        } else {
+            if ((rnd() & 1u) != 0u) {
+                v = msac_decode_uniform(s, 2u + rnd() % 200u);
+            } else {
+                uint k = rnd() % 4u;
+                int nn = 8 << k;
+                int ref = int(rnd() % uint(nn));
+                v = uint(msac_decode_subexp(s, ref, nn, k));
+            }
+        }
+        outv[S.out_off + i] = v;
+    }
+}

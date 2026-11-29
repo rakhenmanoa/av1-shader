@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx)
+set(SHADERS itx test_msac)
 set(SPV_HEADERS)
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
@@ -20,6 +20,7 @@ foreach(s ${SHADERS})
     COMMAND ${GLSLANG} -V --target-env vulkan1.1 --vn ${s}_spv
             -o ${out} ${CMAKE_SOURCE_DIR}/shaders/${s}.comp
     DEPENDS ${CMAKE_SOURCE_DIR}/shaders/${s}.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/msac.glsl
     COMMENT "Compilation du shader ${s}.comp")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
@@ -53,6 +54,10 @@ if(DAV1D_LIB)
   target_include_directories(test_parse PRIVATE ${DAV1D_INCLUDES})
   target_link_libraries(test_parse av1gpu ${DAV1D_LIB} Threads::Threads m)
 
+  add_executable(test_msac tests/test_msac.c)
+  target_link_libraries(test_msac av1gpu ${DAV1D_LIB} Threads::Threads m)
+
   enable_testing()
   add_test(NAME itx COMMAND test_itx)
+  add_test(NAME msac COMMAND test_msac)
 endif()

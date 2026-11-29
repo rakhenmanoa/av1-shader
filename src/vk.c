@@ -81,9 +81,14 @@ int vk_init(VkCtx *ctx, int verbose)
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = ctx->qfam, .queueCount = 1, .pQueuePriorities = &prio,
     };
+    /* AV1GPU_ROBUST=1 : accès hors limites neutralisés (débogage des shaders) */
+    VkPhysicalDeviceFeatures feats = { 0 };
+    const char *robust = getenv("AV1GPU_ROBUST");
+    if (robust && atoi(robust)) feats.robustBufferAccess = VK_TRUE;
     VkDeviceCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
+        .pEnabledFeatures = &feats,
     };
     VKCHECK(vkCreateDevice(ctx->phys, &dci, NULL, &ctx->dev));
     vkGetDeviceQueue(ctx->dev, ctx->qfam, 0, &ctx->queue);
