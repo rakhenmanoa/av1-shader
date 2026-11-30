@@ -979,26 +979,29 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
 static void build_jobs(Bridge *br, Dav1dFrameContext *f)
 {
     const int hbd = !!f->seq_hdr->hbd;
+    const int light = !!(br->flags & AV1P1_LIGHT);
     br->jobs = grow(br->jobs, &br->jobs_cap, br->n_rec + 1, sizeof(Av1TxJob));
     size_t ncf = 0;
     for (size_t i = 0; i < br->n_rec; i++) {
         const Rec *r = &br->rec[i];
         const int cnt = imin(av1p1_tx_w(r->tx), 32) * imin(av1p1_tx_h(r->tx), 32);
         br->coefs = grow(br->coefs, &br->coefs_cap, ncf + cnt, 4);
-        for (int k = 0; k < cnt; k++)
-            br->coefs[ncf + k] = hbd ? ((const int32_t *)r->cf)[k] : ((const int16_t *)r->cf)[k];
+        int32_t *dst = br->coefs + ncf;
+        if (hbd) memcpy(dst, r->cf, (size_t)cnt * 4);
+        else { const int16_t *s = r->cf; for (int k = 0; k < cnt; k++) dst[k] = s[k]; }
 
+        br->ops[r->op_idx].aux0 = (int32_t)ncf;
+        if (light) { ncf += cnt; continue; }   /* lecture : la liste des jobs ne sert qu'aux tests */
         /* plan et position, depuis l'adresse de destination */
         int plane, x, y;
         locate(f, r->dst, &plane, &x, &y);
-        br->ops[r->op_idx].aux0 = (int32_t)ncf;
         br->jobs[i] = (Av1TxJob){
             .coef_off = (uint32_t)ncf, .plane = (uint8_t)plane, .tx = (uint8_t)r->tx,
             .txtp = (uint8_t)r->txtp, .eob = (int16_t)r->eob, .x = (uint16_t)x, .y = (uint16_t)y,
         };
         ncf += cnt;
     }
-    br->fr.n_jobs = (int)br->n_rec;
+    br->fr.n_jobs = light ? 0 : (int)br->n_rec;
     br->fr.jobs = br->jobs;
     br->fr.coefs = br->coefs;
     br->fr.n_coefs = ncf;
