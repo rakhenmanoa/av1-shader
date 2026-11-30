@@ -37,6 +37,7 @@ typedef struct VkBuf {
     VkBuffer stg;          /* tampon de transit (GPU dédié seulement) */
     VkDeviceMemory stg_mem;
     int persist;           /* reste en VRAM : ni envoyé avant ni relu après chaque séquence */
+    int gpu_zero;          /* GPU dédié : remis à zéro par le GPU au lieu d'être envoyé */
     int no_up, no_down;    /* pas d'envoi avant / pas de relecture après (si le CPU n'écrit pas / ne lit pas) */
     VkDeviceSize cap;      /* capacité allouée (>= size) */
 } VkBuf;

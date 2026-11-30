@@ -30,6 +30,8 @@ typedef struct FrameSet {
 struct Av1Recon {
     FrameSet fs[VK_SLOTS], *F, *rd;   /* F : trame en préparation ; rd : trame lisible */
     int cur;                          /* emplacement de la prochaine trame */
+    int32_t *map_buf[3];              /* cartes de niveaux, réutilisées */
+    size_t map_cap[3];
     int pq[VK_SLOTS], npq;            /* emplacements soumis, pas encore attendus (ordre) */
     VkCtx *vk;
     VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8;
@@ -114,6 +116,7 @@ void av1_recon_destroy(Av1Recon *r)
     if (!r) return;
     vk_finish(r->vk);
     free_bufs(r);
+    for (int p = 0; p < 3; p++) free(r->map_buf[p]);
     if (r->atlas_ok) vk_buf_destroy(r->vk, &r->atlas);
     vk_pipe_destroy(r->vk, &r->copyup);
     vk_pipe_destroy(r->vk, &r->refcopy);
@@ -250,7 +253,14 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     for (int p = 0; p < 3; p++) {
         maps[p].cw = r->pw[p] >> 2;
         maps[p].ch = r->ph[p] >> 2;
-        maps[p].v = calloc((size_t)maps[p].cw * maps[p].ch + 1, 4);
+        const size_t need = (size_t)maps[p].cw * maps[p].ch + 1;
+        if (r->map_cap[p] < need) {
+            free(r->map_buf[p]);
+            r->map_buf[p] = malloc(need * 4);
+            r->map_cap[p] = r->map_buf[p] ? need : 0;
+        }
+        maps[p].v = r->map_buf[p];
+        memset(maps[p].v, 0, need * 4);
     }
     int32_t *level = malloc((size_t)(n + 1) * 4);
     int maxl = 0;
@@ -289,7 +299,6 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         if (o->kind != AV1_OP_CFL_AC)
             map_set(m, o->x, o->y, o->x + o->w, o->y + o->h, level[i]);
     }
-    for (int p = 0; p < 3; p++) free(maps[p].v);
 
     /* tri par (niveau, prédiction avant résidu) */
     const int nkeys = NCLS * (maxl + 1);
@@ -437,7 +446,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         size_t have = pool_need;
         memcpy(r->F->bpool.map, fr->op_pool, have * 4);
     }
-    memset(r->F->bpix.map, 0, total * 4);
+    r->F->bpix.gpu_zero = vk->use_staging;     /* VRAM : mise à zéro par le GPU, rien à envoyer */
+    if (!vk->use_staging) memset(r->F->bpix.map, 0, total * 4);
     memset(r->F->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
     if (fr->n_coefs) memcpy(r->F->bcoef.map, fr->coefs, fr->n_coefs * 4);
 

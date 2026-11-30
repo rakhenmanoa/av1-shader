@@ -373,7 +373,10 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
     /* GPU dédié : transit -> VRAM avant le calcul */
     size_t nup = 0, ndn = 0;
     for (size_t k = 0; k < nu; k++) {
-        if (!uniq[k]->no_up) {
+        if (uniq[k]->gpu_zero) {
+            vkCmdFillBuffer(cb, uniq[k]->buf, 0, (uniq[k]->size + 3) & ~(VkDeviceSize)3, 0);
+            nup++;
+        } else if (!uniq[k]->no_up) {
             VkBufferCopy rg = { 0, 0, uniq[k]->size };
             vkCmdCopyBuffer(cb, uniq[k]->stg, uniq[k]->buf, 1, &rg);
             nup++;
