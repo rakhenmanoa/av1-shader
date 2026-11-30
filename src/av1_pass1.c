@@ -120,7 +120,6 @@ static Bridge *g_br; /* décodeur mono-thread : un seul pont actif à la fois */
 /* causes des fonctions non gérées (voir Av1P1Frame.unsup_kind) */
 enum { UK_OTHER, UK_BLEND, UK_BLEND_DIR, UK_WARP, UK_SCALED, UK_INTRA_BUF, UK_COUNT };
 static void unsup(int k) { g_br->n_unsup++; g_br->unsup_kind[k]++; }
-static void walk_unsup(void) { unsup(UK_OTHER); }
 static void walk_unsup_blend(void) { unsup(UK_BLEND); }
 static void walk_unsup_blend_dir(void) { unsup(UK_BLEND_DIR); }
 static void walk_unsup_warp(void) { unsup(UK_WARP); }
