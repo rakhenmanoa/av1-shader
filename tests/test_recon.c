@@ -173,6 +173,14 @@ static void flush_pending(Ctx *c)
 /* ---- mode lecture à deux fils : dav1d (+ pont) d'un côté, reconstruction GPU et
  * affichage de l'autre. Le rappel copie les données de la trame dans une file. */
 #include <pthread.h>
+#include <sys/resource.h>
+static double CPU0;
+static double cpu_ms(void)
+{
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    return ru.ru_utime.tv_sec * 1e3 + ru.ru_utime.tv_usec / 1e3 + ru.ru_stime.tv_sec * 1e3 + ru.ru_stime.tv_usec / 1e3;
+}
 typedef struct QItem {
     int end;
     Av1P1Frame fr;
@@ -432,10 +440,15 @@ int main(int argc, char **argv)
     av1_recon_set_async(c.rec, async_play);
     q_on = async_play;
     av1_recon_set_out8(c.rec, play && want_win_any() && !getenv("AV1GPU_CPU_OUT"), y4m_out != NULL || !play || getenv("AV1GPU_CHECK_OUT8") != NULL);
+    CPU0 = cpu_ms();
     T_wall0 = tnow();
     for (int i = first; i < argc; i++) bad += run(&c, argv[i]);
     {
         const double wall = tnow() - T_wall0, n = c.compared ? c.compared : 1;
+        {
+            const double cpu = cpu_ms() - CPU0;
+            printf("CPU : %.1f ms/trame au total, soit %.2f cœurs occupés en moyenne\n", cpu / n, cpu / wall);
+        }
         { const double *q = av1p1_timers();
           printf("Dans le pont (ms/trame) : statistiques %.1f, parcours %.1f, filtres %.1f, build_jobs %.1f, mise à zéro coefs %.1f\n", q[0] / n, q[1] / n, q[2] / n, q[3] / n, q[4] / n); }
         printf("Consommateur : occupé %.1f ms/trame, en attente de dav1d %.1f ms/trame%s\n", T_cb / n, T_idle / n, q_on ? " (fil séparé)" : "");
