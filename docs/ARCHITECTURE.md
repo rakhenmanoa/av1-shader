@@ -138,7 +138,7 @@ Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
 | 4b    | Bords construits par le GPU + reconstruction par vagues -> images clés complètes (hors IntraBC) | ✅ bit-exact |
 | 5a    | Déblocage (arêtes enregistrées par le pont, 2 passes GPU) | ✅ bit-exact |
 | 5b    | CDEF (direction et filtre sur GPU, blocs enregistrés par le pont) | ✅ bit-exact |
-| 5c    | Loop restoration (Wiener, SGR) → **1re image clé décodée** | à faire |
+| 5c    | Loop restoration (Wiener, SGR 5x5 / 3x3 / mixte) → **images finales des vidéos sans superres** | ✅ bit-exact |
 | 6a    | Inter : compensation de mouvement simple (8-tap, bilinéaire), bords écrêtés | ✅ bit-exact |
 | 6b    | Inter : prédiction composée (moyenne, pondérée, masques wedge/segmentation) | ✅ |
 | 6c    | Inter : warp 8x8 (put) ✅ ; reste warp prep (composé), inter-intra, OBMC, mise à l'échelle, IntraBC | en cours |

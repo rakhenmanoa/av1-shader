@@ -59,6 +59,8 @@ typedef struct Bridge {
     Av1P1Frame fr;
     int32_t *lfe;
     size_t lfe_n, lfe_cap;
+    int32_t *lre;
+    size_t lre_n, lre_cap;
     int32_t *cdefe;
     size_t cdefe_n, cdefe_cap;
     Av1TxJob *jobs;
@@ -474,6 +476,55 @@ CDEF_FN(walk_cdef88, 8, 8)
 CDEF_FN(walk_cdef48, 4, 8)
 CDEF_FN(walk_cdef44, 4, 4)
 
+/* ---- restauration de boucle : un appel de dav1d = un segment (unité x bande) ---- */
+
+static int32_t *lr_new(void *p, int w, int h, int type)
+{
+    Bridge *br = g_br;
+    int pl, x, y;
+    if (!locate(br->cur_f, p, &pl, &x, &y)) { unsup(UK_OTHER); return NULL; }
+    const Dav1dFrameContext *f = br->cur_f;
+    if (br->lre_n + 16 > br->lre_cap) {
+        br->lre_cap = br->lre_cap ? br->lre_cap * 2 : 1 << 14;
+        br->lre = realloc(br->lre, br->lre_cap * sizeof(int32_t));
+    }
+    int32_t *e = &br->lre[br->lre_n];
+    br->lre_n += 16;
+    memset(e, 0, 16 * sizeof(int32_t));
+    const int ssh = pl && f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444;
+    const int ssv = pl && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
+    e[0] = x; e[1] = y; e[2] = pl; e[3] = w; e[4] = h; e[5] = type | (ssv << 8);
+    e[14] = (f->sr_cur.p.p.w + ssh) >> ssh;
+    e[15] = (f->sr_cur.p.p.h + ssv) >> ssv;
+    return e;
+}
+
+#define LR_WIENER_FN(name) \
+    static void name(void *p, ptrdiff_t st, const void *l, const void *lpf, int w, int h, \
+                     const LooprestorationParams *par, int edges, int bd) \
+    { \
+        (void)st; (void)l; (void)lpf; (void)edges; (void)bd; \
+        int32_t *e = lr_new(p, w, h, 0); \
+        if (!e) return; \
+        for (int i = 0; i < 4; i++) { e[6 + i] = par->filter[0][i]; e[10 + i] = par->filter[1][i]; } \
+    }
+LR_WIENER_FN(walk_lr_wiener7)
+LR_WIENER_FN(walk_lr_wiener5)
+
+#define LR_SGR_FN(name, mode) \
+    static void name(void *p, ptrdiff_t st, const void *l, const void *lpf, int w, int h, \
+                     const LooprestorationParams *par, int edges, int bd) \
+    { \
+        (void)st; (void)l; (void)lpf; (void)edges; (void)bd; \
+        int32_t *e = lr_new(p, w, h, 1); \
+        if (!e) return; \
+        e[6] = (int32_t)par->sgr.s0; e[7] = (int32_t)par->sgr.s1; \
+        e[8] = par->sgr.w0; e[9] = par->sgr.w1; e[10] = mode; \
+    }
+LR_SGR_FN(walk_lr_sgr5, 0)
+LR_SGR_FN(walk_lr_sgr3, 1)
+LR_SGR_FN(walk_lr_sgrmix, 2)
+
 /* ---- prédiction composée : sources « prep » puis combinaison ---------------- */
 
 static void walk_mct(int f2d, void *tmp, const void *src, int w, int h, int mx, int my)
@@ -888,6 +939,11 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
     SETFN(w->mc.warp8x8, walk_warp8x8);
     SETFN(w->mc.warp8x8t, walk_unsup_warp);
     SETFN(w->mc.emu_edge, walk_emu);
+    SETFN(w->lr.wiener[0], walk_lr_wiener7);
+    SETFN(w->lr.wiener[1], walk_lr_wiener5);
+    SETFN(w->lr.sgr[0], walk_lr_sgr5);
+    SETFN(w->lr.sgr[1], walk_lr_sgr3);
+    SETFN(w->lr.sgr[2], walk_lr_sgrmix);
     SETFN(w->cdef.dir, cdef_dir_fake);
     SETFN(w->cdef.fb[0], walk_cdef88);
     SETFN(w->cdef.fb[1], walk_cdef48);
@@ -902,8 +958,10 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
         if (!(br->flags & AV1P1_DEBLOCK))
             for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) NOOP_ONE(cd->lf.loop_filter_sb[i][j]);
         if (!(br->flags & AV1P1_CDEF)) NOOP_ARRAY(cd->cdef.fb);
-        NOOP_ARRAY(cd->lr.wiener);
-        NOOP_ARRAY(cd->lr.sgr);
+        if (!(br->flags & AV1P1_LR)) {
+            NOOP_ARRAY(cd->lr.wiener);
+            NOOP_ARRAY(cd->lr.sgr);
+        }
         NOOP_ONE(cd->mc.resize);
     }
 
@@ -1017,6 +1075,12 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
         Dav1dTaskContext *const tc = &f->c->tc[f - f->c->fc];
         for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_cdef(tc, sby);
     }
+    br->lre_n = 0;
+    if ((br->flags & AV1P1_LR) && f->lf.restore_planes && f->frame_hdr->width[0] == f->frame_hdr->width[1]) {
+        for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_lr(f, sby);
+    }
+    br->fr.n_lr = (int)(br->lre_n / 16);
+    br->fr.lr = br->lre;
     br->fr.n_cdef = (int)(br->cdefe_n / 8);
     br->fr.cdef = br->cdefe;
     br->fr.n_lf = (int)(br->lfe_n / 4);

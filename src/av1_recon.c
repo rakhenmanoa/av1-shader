@@ -13,11 +13,12 @@
 #include "recon_lf_spv.h"
 #include "recon_cdef_spv.h"
 #include "recon_copy_spv.h"
+#include "recon_lr_spv.h"
 
 struct Av1Recon {
     VkCtx *vk;
-    VkPipe pred, resid, mc, comp, lf, cdef, copy;
-    VkBuf bops, bpool, bpix, bac, bcoef, bref, bmask, blf, bcdef, bpix2;
+    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, lr;
+    VkBuf bops, bpool, bpix, bac, bcoef, bref, bmask, blf, bcdef, bpix2, blr, bpix3;
     VkBuf *bfin;              /* tampon de la trame finale : bpix, ou bpix2 après le CDEF */
     int have_bufs;
     int nplanes;
@@ -49,7 +50,9 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->comp, recon_comp_spv, sizeof(recon_comp_spv), 5, 48) ||
         vk_pipe_create(vk, &r->lf, recon_lf_spv, sizeof(recon_lf_spv), 2, 48) ||
         vk_pipe_create(vk, &r->cdef, recon_cdef_spv, sizeof(recon_cdef_spv), 3, 48) ||
-        vk_pipe_create(vk, &r->copy, recon_copy_spv, sizeof(recon_copy_spv), 2, 4)) {
+        vk_pipe_create(vk, &r->copy, recon_copy_spv, sizeof(recon_copy_spv), 2, 4) ||
+        vk_pipe_create(vk, &r->copy2, recon_copy_spv, sizeof(recon_copy_spv), 2, 4) ||
+        vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48)) {
         free(r);
         return NULL;
     }
@@ -69,6 +72,8 @@ static void free_bufs(Av1Recon *r)
     vk_buf_destroy(r->vk, &r->blf);
     vk_buf_destroy(r->vk, &r->bcdef);
     vk_buf_destroy(r->vk, &r->bpix2);
+    vk_buf_destroy(r->vk, &r->blr);
+    vk_buf_destroy(r->vk, &r->bpix3);
     r->have_bufs = 0;
 }
 
@@ -83,6 +88,8 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->lf);
     vk_pipe_destroy(r->vk, &r->cdef);
     vk_pipe_destroy(r->vk, &r->copy);
+    vk_pipe_destroy(r->vk, &r->copy2);
+    vk_pipe_destroy(r->vk, &r->lr);
     free(r);
 }
 
@@ -231,6 +238,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         vk_buf_create(vk, &r->blf, (size_t)(fr->n_lf ? fr->n_lf : 1) * 16) ||
         vk_buf_create(vk, &r->bcdef, (size_t)(fr->n_cdef ? fr->n_cdef : 1) * 32) ||
         vk_buf_create(vk, &r->bpix2, fr->n_cdef ? total * 4 : 4) ||
+        vk_buf_create(vk, &r->blr, (size_t)(fr->n_lr ? fr->n_lr : 1) * 64) ||
+        vk_buf_create(vk, &r->bpix3, fr->n_lr ? total * 4 : 4) ||
         vk_buf_create(vk, &r->bops, (size_t)(n ? n : 1) * sizeof(Av1Op)) ||
         vk_buf_create(vk, &r->bpool, pool_need * 4) ||
         vk_buf_create(vk, &r->bpix, total * 4) ||
@@ -294,7 +303,13 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                 }
     }
     if (fr->n_cdef) memcpy(r->bcdef.map, fr->cdef, (size_t)fr->n_cdef * 32);
-    r->bfin = fr->n_cdef ? &r->bpix2 : &r->bpix;
+    VkBuf *cbuf = fr->n_cdef ? &r->bpix2 : &r->bpix;
+    r->bfin = fr->n_lr ? &r->bpix3 : cbuf;
+    if (fr->n_lr) memcpy(r->blr.map, fr->lr, (size_t)fr->n_lr * 64);
+    VkBuf *blrb[4] = { &r->blr, cbuf, &r->bpix, &r->bpix3 };
+    vk_pipe_bind(vk, &r->lr, blrb);
+    VkBuf *bcp2[2] = { cbuf, &r->bpix3 };
+    vk_pipe_bind(vk, &r->copy2, bcp2);
     VkBuf *bcd[3] = { &r->bcdef, &r->bpix, &r->bpix2 };
     vk_pipe_bind(vk, &r->cdef, bcd);
     VkBuf *bcp[2] = { &r->bpix, &r->bpix2 };
@@ -358,6 +373,25 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             pcs[ns] = (PC){ { bdmax, (int32_t)done, r->poff[0], r->poff[1], r->poff[2],
                               r->pst[0], r->pst[1], r->pst[2], 0, 0, 0, 0 } };
             steps[ns] = (VkStep){ &r->cdef, NULL, cnt, 1, 1 };
+            ns++;
+        }
+    }
+    if (fr->n_lr) {
+        if (ns + 4 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+        pcs[ns] = (PC){ { (int32_t)total } };
+        steps[ns] = (VkStep){ &r->copy2, NULL, 4096, 1, 1 };
+        ns++;
+        uint32_t maxc = 1;
+        for (int i = 0; i < fr->n_lr; i++) {
+            const uint32_t px = (uint32_t)(fr->lr[16 * i + 3] * fr->lr[16 * i + 4]);
+            if ((px + 63) / 64 > maxc) maxc = (px + 63) / 64;
+        }
+        for (uint32_t done = 0; done < (uint32_t)fr->n_lr; done += 65535) {
+            const uint32_t cnt = (uint32_t)fr->n_lr - done < 65535 ? (uint32_t)fr->n_lr - done : 65535;
+            if (ns + 2 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+            pcs[ns] = (PC){ { bdmax, (int32_t)done, r->poff[0], r->poff[1], r->poff[2],
+                              r->pst[0], r->pst[1], r->pst[2], 0, 0, 0, 0 } };
+            steps[ns] = (VkStep){ &r->lr, NULL, cnt, maxc, 1 };
             ns++;
         }
     }

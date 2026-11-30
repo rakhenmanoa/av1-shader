@@ -19,6 +19,7 @@
 #include "ivf.h"
 #include "vk.h"
 
+static long n_lrf, n_cdf, n_dbf;
 static int nodb;   /* -nodb : reconstruction seule, sans déblocage */
 
 typedef struct Ctx {
@@ -53,6 +54,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
     const Av1ReconStats *st = av1_recon_stats(c->rec);
     c->compared++;
+    n_lrf += fr->n_lr > 0; n_cdf += fr->n_cdef > 0; n_dbf += fr->n_lf > 0;
     c->ops += fr->n_ops;
     c->levels += st->n_levels;
     c->gpu_us += st->gpu_us;
@@ -82,8 +84,8 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
                         }
                     }
                     if (c->verbose && bad == 0)
-                        fprintf(stderr, "  trame %ld [cdef %d lf %d] : 1re différence plan %d (%d,%d) gpu=%u dav1d=%u\n",
-                                c->frames - 1, fr->n_cdef, fr->n_lf, p, x, y, av1_recon_pixel(c->rec, p, x, y), ref);
+                        fprintf(stderr, "  trame %ld [cdef %d lf %d lr %d] : 1re différence plan %d (%d,%d) gpu=%u dav1d=%u\n",
+                                c->frames - 1, fr->n_cdef, fr->n_lf, fr->n_lr, p, x, y, av1_recon_pixel(c->rec, p, x, y), ref);
                     bad++;
                 }
             }
@@ -102,7 +104,7 @@ static int run(Ctx *c, const char *path)
     s.max_frame_delay = 1;
     s.logger.callback = NULL;
     Dav1dContext *d;
-    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, AV1P1_CAPTURE | AV1P1_NO_FILTERS | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF))) {
+    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, AV1P1_CAPTURE | AV1P1_NO_FILTERS | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF | AV1P1_LR))) {
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
         return 1;
     }
@@ -152,6 +154,7 @@ int main(int argc, char **argv)
            "(plus large : %d opérations)\n", c.compared, c.ops,
            c.compared ? (double)c.levels / c.compared : 0.0, c.max_width);
     printf("Temps GPU %.1f ms, planification CPU %.1f ms\n", c.gpu_us / 1e3, c.plan_us / 1e3);
+    printf("Filtres actifs : déblocage %ld trames, CDEF %ld, restauration %ld\n", n_dbf, n_cdf, n_lrf);
     if (c.skipped)
         printf("Trames ignorées par cause : inter-intra %ld, OBMC %ld, warp %ld, échelle %ld, "
                "intra en tampon %ld, autre %ld, IntraBC %ld\n",
