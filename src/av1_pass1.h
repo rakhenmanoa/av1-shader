@@ -42,6 +42,28 @@ typedef struct Av1IpredCap {
     uint32_t out_off;    /* sortie w*h (CFL_AC : AC w*h) */
 } Av1IpredCap;
 
+/* Une opération de reconstruction, dans l'ordre de décodage de dav1d.
+ * Tous les champs sont des int32 (le shader lit la même disposition). */
+enum { AV1_OP_INTRA = 0, AV1_OP_CFL_PRED = 1, AV1_OP_CFL_AC = 2, AV1_OP_PAL = 3, AV1_OP_RESID = 4 };
+enum { AV1_OPF_LEFT = 1, AV1_OPF_TOP = 2, AV1_OPF_TR = 4, AV1_OPF_BL = 8, AV1_OPF_FEDGE = 16 };
+typedef struct Av1Op {
+    int32_t kind;          /* AV1_OP_* */
+    int32_t plane;         /* 0 = Y, 1 = U, 2 = V (CFL_AC : plan chroma 1) */
+    int32_t x, y;          /* pixels, dans le plan */
+    int32_t w, h;          /* pixels */
+    int32_t mode;          /* INTRA/CFL_PRED : case de la table de dav1d ;
+                              RESID : tx ; CFL_AC : x luma (pixels) */
+    int32_t angle;         /* INTRA : angle | drapeaux ; CFL_PRED : alpha ;
+                              RESID : txtp ; CFL_AC : y luma (pixels) */
+    int32_t a, b;          /* INTRA : max_width, max_height ; CFL_AC : w_pad, h_pad ; RESID : a = eob */
+    int32_t flags;         /* AV1_OPF_* (INTRA, CFL_PRED) ; CFL_AC : ss_hor | ss_ver << 1 */
+    int32_t tile_w4, tile_h4; /* fin de la tuile, en unités de 4 pixels du plan */
+    int32_t aux0;          /* PAL : palette (8) dans op_pool ; CFL_* : position dans le
+                              tampon AC ; RESID : position dans coefs */
+    int32_t aux1;          /* PAL : indices (w*h/2) dans op_pool */
+    int32_t aux2;          /* CFL_PRED : numéro de l'opération CFL_AC correspondante */
+} Av1Op;
+
 typedef struct Av1P1Frame {
     const Dav1dSequenceHeader *seq;
     const Dav1dFrameHeader *hdr;
@@ -67,6 +89,19 @@ typedef struct Av1P1Frame {
     const Av1IpredCap *ipred;
     const int32_t *ip_pool;                 /* données référencées par les *_off */
 
+    /* reconstruction complète (toutes les opérations de pixels) */
+    int n_ops;
+    const Av1Op *ops;
+    const int32_t *op_pool;
+    size_t n_ac;              /* taille du tampon AC (entiers) */
+    long n_pair_err;          /* préparations de bords mal appariées avec leur prédiction (doit être 0) */
+    int has_inter;            /* des blocs inter ont été vus (non gérés : MC ignorée) */
+
+    /* image de référence de dav1d, sans filtres (AV1P1_CAPTURE | AV1P1_NO_FILTERS) */
+    const uint8_t *ref_data[3];
+    ptrdiff_t ref_stride[3];
+    int ref_w4, ref_h4;       /* taille de la trame en unités de 4 pixels (luma) */
+
     void *internal;           /* Dav1dFrameContext * (usage interne d'av1gpu) */
 } Av1P1Frame;
 
@@ -75,6 +110,8 @@ typedef void (*Av1P1Callback)(void *opaque, const Av1P1Frame *frame);
 enum {
     AV1P1_CPU_PASS2 = 1,  /* dav1d refait la 2e passe sur le CPU (vérification) */
     AV1P1_CAPTURE   = 2,  /* + capture prédictions / résultats de ses transformées */
+    AV1P1_NO_FILTERS = 4, /* avec CAPTURE : la 2e passe de dav1d n'applique aucun filtre,
+                             l'image obtenue est la reconstruction pure (référence) */
 };
 
 /* Active le mode « 1re passe seulement » sur un décodeur ouvert avec

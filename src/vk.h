@@ -56,6 +56,17 @@ void vk_pipe_destroy(VkCtx *ctx, VkPipe *p);
 
 /* Lance un dispatch et attend la fin. Sur GPU dédié, les tampons liés sont
  * envoyés en VRAM avant et relus après. Retourne le temps GPU en µs (ou -1). */
+/* Une étape d'une séquence : un dispatch avec ses constantes */
+typedef struct VkStep {
+    VkPipe *pipe;
+    const void *pc;       /* copié à l'enregistrement */
+    uint32_t gx, gy, gz;  /* gy, gz = 0 vaut 1 */
+} VkStep;
+
+/* Enregistre toutes les étapes dans un seul tampon de commandes (barrière entre
+ * chaque), envoie les tampons en VRAM avant, les relit après, et attend. */
+double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps);
+
 double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
                         uint32_t gx, uint32_t gy, uint32_t gz);
 

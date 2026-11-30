@@ -14,6 +14,45 @@
 
 layout(local_size_x = 64) in;
 
+#ifdef RECON
+// Variante « reconstruction » : le bloc vient d'une opération Av1Op (16 int) et
+// le résultat est ajouté directement aux pixels de l'image, avec écrêtage.
+layout(std430, set = 0, binding = 0) readonly buffer Ops   { int opv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Coefs { int coef[]; };
+layout(std430, set = 0, binding = 2) buffer Pix { uint pix[]; };
+
+layout(push_constant) uniform PC {
+    int bitdepth_max;
+    uint block_base;
+    int poff0, poff1, poff2;
+    int pst0, pst1, pst2;
+    int pad0, pad1, pad2, pad3;
+} pc;
+
+struct TxBlock {
+    uint coef_off; uint tx; uint txtp; int eob;
+    int dst;       // indice du pixel (0,0) dans pix[]
+    int stride;
+};
+TxBlock load_block()
+{
+    int o = int(pc.block_base + gl_WorkGroupID.x) * 16;
+    int plane = opv[o + 1];
+    int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
+    int po = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;
+    TxBlock b;
+    b.tx = uint(opv[o + 6]);
+    b.txtp = uint(opv[o + 7]);
+    b.eob = opv[o + 8];
+    b.coef_off = uint(opv[o + 13]);
+    b.dst = po + opv[o + 3] * st + opv[o + 2];
+    b.stride = st;
+    return b;
+}
+#define PUT_RES(row, col, v) \
+    pix[b.dst + (row) * b.stride + (col)] = \
+        uint(clamp(int(pix[b.dst + (row) * b.stride + (col)]) + (v), 0, pc.bitdepth_max))
+#else
 struct TxBlock {
     uint coef_off;   // position dans coef[] (disposition dav1d : coef[y + x*sh])
     uint res_off;    // position du pixel (0,0) dans res[]
@@ -32,6 +71,10 @@ layout(push_constant) uniform PC {
     int bitdepth_max;  // 255, 1023 ou 4095
     uint block_base;   // premier bloc de ce dispatch
 } pc;
+
+TxBlock load_block() { return blk[pc.block_base + gl_WorkGroupID.x]; }
+#define PUT_RES(row, col, v) res[int(b.res_off) + (row) * int(b.res_stride) + (col)] = (v)
+#endif
 
 shared int T[64 * 64];
 
@@ -74,14 +117,13 @@ void run1d(int lsz, int type, int c, int stride, int mn, int mx)
 
 void main()
 {
-    TxBlock b = blk[pc.block_base + gl_WorkGroupID.x];
+    TxBlock b = load_block();
     int tid  = int(gl_LocalInvocationID.x);
     int tx   = int(b.tx);
     int txtp = int(b.txtp);
     int lw = TX_LW[tx], lh = TX_LH[tx];
     int w = 4 << lw, h = 4 << lh;
     int co = int(b.coef_off);
-    int ro = int(b.res_off), rs = int(b.res_stride);
 
     // Lossless : Walsh-Hadamard 4x4
     if (txtp == 16) {
@@ -95,7 +137,7 @@ void main()
             dav1d_inv_wht4_1d_c(tid, 4);
         barrier();
         if (tid < 16)
-            res[ro + (tid >> 2) * rs + (tid & 3)] = T[tid];
+            PUT_RES(tid >> 2, tid & 3, T[tid]);
         return;
     }
 
@@ -111,7 +153,7 @@ void main()
         dc = (dc + rnd) >> shift;
         dc = (dc * 181 + 128 + 2048) >> 12;
         for (int i = tid; i < w * h; i += 64)
-            res[ro + (i >> (lw + 2)) * rs + (i & (w - 1))] = dc;
+            PUT_RES(i >> (lw + 2), i & (w - 1), dc);
         return;
     }
 
@@ -152,5 +194,5 @@ void main()
     barrier();
 
     for (int i = tid; i < w * h; i += 64)
-        res[ro + (i >> (lw + 2)) * rs + (i & (w - 1))] = (T[i] + 8) >> 4;
+        PUT_RES(i >> (lw + 2), i & (w - 1), (T[i] + 8) >> 4);
 }

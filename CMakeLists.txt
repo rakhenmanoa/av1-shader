@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx test_msac test_ipred)
+set(SHADERS itx test_msac test_ipred recon_pred)
 set(SPV_HEADERS)
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
@@ -25,6 +25,16 @@ foreach(s ${SHADERS})
     COMMENT "Compilation du shader ${s}.comp")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
+# itx.comp compilé en variante « reconstruction » (-DRECON) : le résidu est
+# ajouté directement aux pixels de l'image
+set(out ${CMAKE_BINARY_DIR}/recon_resid_spv.h)
+add_custom_command(
+  OUTPUT ${out}
+  COMMAND ${GLSLANG} -V --target-env vulkan1.1 -DRECON=1 --vn recon_resid_spv
+          -o ${out} ${CMAKE_SOURCE_DIR}/shaders/itx.comp
+  DEPENDS ${CMAKE_SOURCE_DIR}/shaders/itx.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl
+  COMMENT "Compilation du shader itx.comp (reconstruction)")
+list(APPEND SPV_HEADERS ${out})
 # Variantes du banc de vitesse msac : CDF en mémoire globale (g) / partagée (s)
 foreach(v g s)
   if(v STREQUAL "s")
@@ -76,6 +86,13 @@ if(DAV1D_LIB)
   add_executable(test_ipred tests/test_ipred.c src/av1_pass1.c)
   target_include_directories(test_ipred PRIVATE ${DAV1D_INCLUDES} ${DAV1D_SRC_DIR} ${DAV1D_BUILD_DIR})
   target_link_libraries(test_ipred av1gpu ${DAV1D_LIB} Threads::Threads m)
+
+  # reconstruction d'une trame sur le GPU
+  add_library(av1gpu_recon STATIC src/av1_recon.c src/av1_pass1.c)
+  target_include_directories(av1gpu_recon PUBLIC ${DAV1D_INCLUDES} ${DAV1D_SRC_DIR} ${DAV1D_BUILD_DIR})
+  target_link_libraries(av1gpu_recon PUBLIC av1gpu)
+  add_executable(test_recon tests/test_recon.c)
+  target_link_libraries(test_recon av1gpu_recon ${DAV1D_LIB} Threads::Threads m)
 
   add_executable(test_itx tests/test_itx.c)
   target_link_libraries(test_itx av1gpu ${DAV1D_LIB} Threads::Threads m)

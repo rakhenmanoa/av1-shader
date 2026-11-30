@@ -79,6 +79,7 @@ ninja -C build
 | `test_parse` | en-têtes de séquence et de trame, image par image, contre libdav1d |
 | `bench_msac` | vitesse du décodeur arithmétique : GPU (mémoire globale / partagée) contre CPU |
 | `test_ipred x.ivf ...` | prédiction intra GPU (tous les modes, CFL, palette) refaite depuis les entrées capturées de dav1d |
+| `test_recon x.ivf ...` | **images clés entières** reconstruites par le GPU (bords, prédictions, CFL, palette, résidus), comparées pixel par pixel à dav1d sans filtres |
 | `test_recon_itx x.ivf ...` | transformées GPU sur les vrais coefficients de vidéos, comparées bloc par bloc à dav1d |
 | `av1gpu-pass1 x.ivf --verify` | la 1re passe exporte tout : images reconstruites depuis elle seule == dav1d |
 | `av1gpu-pass1 x.ivf -v` | blocs et coefficients par trame, part du temps CPU qui reviendra au GPU |

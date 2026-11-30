@@ -29,7 +29,13 @@ static const uint8_t SIZE_MUL[4][2] = {
 typedef struct Rec {
     const void *dst, *cf;
     int tx, txtp, eob;
+    int op_idx;            /* opération RESID correspondante */
 } Rec;
+
+/* arguments de la dernière préparation de bords de dav1d (voir le hook) */
+typedef struct Pend {
+    int valid, x, hl, y, ht, w, h, ef, angle, mode, tw, th, fe;
+} Pend;
 
 typedef void (*itx_any_fn)(void *dst, ptrdiff_t stride, void *cf, int eob, int bdmax);
 
@@ -71,7 +77,20 @@ typedef struct Bridge {
     void (*orig_cfl_pred[2][DC_128_PRED + 1])(void);
     void (*orig_cfl_ac[2][3])(void);
     void (*orig_pal[2])(void);
+
+    /* opérations de reconstruction (parcours) */
+    Dav1dFrameContext *cur_f;
+    Av1Op *ops;
+    size_t n_ops, cap_ops;
+    int32_t *opool;
+    size_t opool_n, opool_cap;
+    size_t ac_n;
+    int cur_ac_op, cur_ac_off;
+    Pend pend;
+    long pair_err;
 } Bridge;
+
+extern void (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
 
 static Bridge *g_br; /* décodeur mono-thread : un seul pont actif à la fois */
 
@@ -91,12 +110,144 @@ static void *grow(void *p, size_t *cap, size_t need, size_t elem)
 
 /* ---- enregistreur (parcours) -------------------------------------------- */
 
+static inline int rd_px_(const void *p, ptrdiff_t idx, int hbd)
+{
+    return hbd ? ((const uint16_t *)p)[idx] : ((const uint8_t *)p)[idx];
+}
+
+/* Plan et position d'un pointeur de pixel dans l'image courante de dav1d.
+ * Les plans sont dans des allocations distinctes : c'est le plan dont le
+ * début est le plus proche en dessous du pointeur. */
+static void locate(const Dav1dFrameContext *f, const void *dst, int *plane, int *x, int *y)
+{
+    const int bps = f->seq_hdr->hbd ? 2 : 1;
+    const uint8_t *d = dst, *best = NULL;
+    int bp = 0;
+    for (int pl = 0; pl < 3; pl++) {
+        const uint8_t *base = f->cur.data[pl];
+        if (base && d >= base && (!best || base > best)) { best = base; bp = pl; }
+    }
+    const ptrdiff_t stride = f->cur.stride[bp ? 1 : 0];
+    const ptrdiff_t off = best ? d - best : 0;
+    *plane = bp;
+    *y = (int)(off / stride);
+    *x = (int)((off % stride) / bps);
+}
+
+static Av1Op *new_op(Bridge *br, int kind)
+{
+    br->ops = grow(br->ops, &br->cap_ops, br->n_ops + 1, sizeof(Av1Op));
+    Av1Op *o = &br->ops[br->n_ops++];
+    memset(o, 0, sizeof(*o));
+    o->kind = kind;
+    return o;
+}
+
+static uint32_t opool_alloc(Bridge *br, size_t n)
+{
+    br->opool = grow(br->opool, &br->opool_cap, br->opool_n + n, 4);
+    uint32_t off = (uint32_t)br->opool_n;
+    br->opool_n += n;
+    return off;
+}
+
 static void record(int tx, int txtp, void *dst, void *cf, int eob)
 {
     Bridge *br = g_br;
     br->rec = grow(br->rec, &br->cap_rec, br->n_rec + 1, sizeof(Rec));
-    br->rec[br->n_rec++] = (Rec){ dst, cf, tx, txtp, eob };
+    br->rec[br->n_rec++] = (Rec){ dst, cf, tx, txtp, eob, (int)br->n_ops };
+    Av1Op *o = new_op(br, AV1_OP_RESID);
+    int pl, x, y;
+    locate(br->cur_f, dst, &pl, &x, &y);
+    o->plane = pl; o->x = x; o->y = y;
+    o->w = av1p1_tx_w(tx); o->h = av1p1_tx_h(tx);
+    o->mode = tx; o->angle = txtp; o->a = eob;
 }
+
+static void edge_hook(int x, int hl, int y, int ht, int w, int h, int ef, int angle,
+                      int mode, int tw, int th, int fe)
+{
+    g_br->pend = (Pend){ 1, x, hl, y, ht, w, h, ef, angle, mode, tw, th, fe };
+}
+
+static void fill_edge(Bridge *br, Av1Op *o, int px, int py)
+{
+    const Pend *p = &br->pend;
+    if (!p->valid || p->x * 4 != px || p->y * 4 != py) br->pair_err++;
+    o->flags = (p->hl ? AV1_OPF_LEFT : 0) | (p->ht ? AV1_OPF_TOP : 0) |
+               ((p->ef & 1) ? AV1_OPF_TR : 0) | ((p->ef & 8) ? AV1_OPF_BL : 0) |
+               (p->fe ? AV1_OPF_FEDGE : 0);
+    o->tile_w4 = p->w;
+    o->tile_h4 = p->h;
+    br->pend.valid = 0;
+}
+
+/* ---- enregistreurs de prédictions (parcours) ---------------------------- */
+
+static void walk_intra(int m, void *dst, int w, int h, int angle, int mw, int mh)
+{
+    Bridge *br = g_br;
+    Av1Op *o = new_op(br, AV1_OP_INTRA);
+    int pl, x, y;
+    locate(br->cur_f, dst, &pl, &x, &y);
+    o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
+    o->mode = m; o->angle = angle; o->a = mw; o->b = mh;
+    fill_edge(br, o, x, y);
+}
+
+static void walk_cflp(int m, void *dst, int w, int h, int alpha)
+{
+    Bridge *br = g_br;
+    Av1Op *o = new_op(br, AV1_OP_CFL_PRED);
+    int pl, x, y;
+    locate(br->cur_f, dst, &pl, &x, &y);
+    o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
+    o->mode = m; o->angle = alpha;
+    o->aux0 = br->cur_ac_off; o->aux2 = br->cur_ac_op;
+    fill_edge(br, o, x, y);
+}
+
+static void walk_cfla(int m, const void *ypx, int w_pad, int h_pad, int cw, int ch)
+{
+    static const uint8_t ss[3][2] = { { 1, 1 }, { 1, 0 }, { 0, 0 } }; /* 420, 422, 444 */
+    Bridge *br = g_br;
+    int pl, lx, ly;
+    locate(br->cur_f, ypx, &pl, &lx, &ly);
+    br->cur_ac_op = (int)br->n_ops;
+    Av1Op *o = new_op(br, AV1_OP_CFL_AC);
+    o->plane = 1; o->x = lx >> ss[m][0]; o->y = ly >> ss[m][1]; o->w = cw; o->h = ch;
+    o->mode = lx; o->angle = ly; o->a = w_pad; o->b = h_pad;
+    o->flags = ss[m][0] | (ss[m][1] << 1);
+    o->aux0 = br->cur_ac_off = (int)br->ac_n;
+    br->ac_n += (size_t)cw * ch;
+}
+
+static void walk_pal(void *dst, const void *pal, const uint8_t *idx, int w, int h)
+{
+    Bridge *br = g_br;
+    int pl, x, y;
+    locate(br->cur_f, dst, &pl, &x, &y);
+    const uint32_t po = opool_alloc(br, 8);
+    for (int i = 0; i < 8; i++) br->opool[po + i] = rd_px_(pal, i, br->hbd);
+    const uint32_t io = opool_alloc(br, (size_t)w * h / 2);
+    for (int i = 0; i < w * h / 2; i++) br->opool[io + i] = idx[i];
+    Av1Op *o = new_op(br, AV1_OP_PAL);
+    o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
+    o->aux0 = (int32_t)po; o->aux1 = (int32_t)io;
+}
+
+#define WALK_INTRA(m) static void walk_intra_##m(void *d, ptrdiff_t s, const void *t, int w, \
+    int h, int a, int mw, int mh, int b) { walk_intra(m, d, w, h, a, mw, mh); }
+WALK_INTRA(0) WALK_INTRA(1) WALK_INTRA(2) WALK_INTRA(3) WALK_INTRA(4) WALK_INTRA(5) WALK_INTRA(6)
+WALK_INTRA(7) WALK_INTRA(8) WALK_INTRA(9) WALK_INTRA(10) WALK_INTRA(11) WALK_INTRA(12) WALK_INTRA(13)
+#define WALK_CFLP(m) static void walk_cflp_##m(void *d, ptrdiff_t s, const void *t, int w, int h, \
+    const int16_t *ac, int al, int b) { walk_cflp(m, d, w, h, al); }
+WALK_CFLP(0) WALK_CFLP(1) WALK_CFLP(2) WALK_CFLP(3) WALK_CFLP(4) WALK_CFLP(5)
+#define WALK_CFLA(m) static void walk_cfla_##m(int16_t *ac, const void *y, ptrdiff_t s, int wp, \
+    int hp, int cw, int ch) { walk_cfla(m, y, wp, hp, cw, ch); }
+WALK_CFLA(0) WALK_CFLA(1) WALK_CFLA(2)
+static void walk_pal_fn(void *d, ptrdiff_t s, const void *pal, const uint8_t *idx, int w, int h)
+{ walk_pal(d, pal, idx, w, h); }
 
 /* ---- capture (vérification pendant la 2e passe CPU de dav1d) ------------- */
 
@@ -338,6 +489,35 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
     br->orig_pal[hbd] = (void (*)(void))real->ipred.pal_pred;
     cd->ipred.pal_pred = (pal_pred_fn)(void (*)(void))cap_pal;
 
+    /* parcours : enregistreurs de prédictions */
+#define SETFN(dst, fn) do { fp = (void (**)(void))&(dst); *fp = (void (*)(void))(fn); } while (0)
+    static void (*const WI[14])(void) = {
+        (void (*)(void))walk_intra_0, (void (*)(void))walk_intra_1, (void (*)(void))walk_intra_2,
+        (void (*)(void))walk_intra_3, (void (*)(void))walk_intra_4, (void (*)(void))walk_intra_5,
+        (void (*)(void))walk_intra_6, (void (*)(void))walk_intra_7, (void (*)(void))walk_intra_8,
+        (void (*)(void))walk_intra_9, (void (*)(void))walk_intra_10, (void (*)(void))walk_intra_11,
+        (void (*)(void))walk_intra_12, (void (*)(void))walk_intra_13 };
+    static void (*const WC[6])(void) = {
+        (void (*)(void))walk_cflp_0, (void (*)(void))walk_cflp_1, (void (*)(void))walk_cflp_2,
+        (void (*)(void))walk_cflp_3, (void (*)(void))walk_cflp_4, (void (*)(void))walk_cflp_5 };
+    static void (*const WA[3])(void) = {
+        (void (*)(void))walk_cfla_0, (void (*)(void))walk_cfla_1, (void (*)(void))walk_cfla_2 };
+    for (int m = 0; m < N_IMPL_INTRA_PRED_MODES; m++)
+        if (real->ipred.intra_pred[m]) SETFN(w->ipred.intra_pred[m], WI[m]);
+    for (int m = 0; m <= DC_128_PRED; m++)
+        if (real->ipred.cfl_pred[m]) SETFN(w->ipred.cfl_pred[m], WC[m]);
+    for (int m = 0; m < 3; m++) SETFN(w->ipred.cfl_ac[m], WA[m]);
+    SETFN(w->ipred.pal_pred, walk_pal_fn);
+
+    /* référence sans filtres : la 2e passe de dav1d ne filtre rien */
+    if (br->flags & AV1P1_NO_FILTERS) {
+        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) NOOP_ONE(cd->lf.loop_filter_sb[i][j]);
+        NOOP_ARRAY(cd->cdef.fb);
+        NOOP_ARRAY(cd->lr.wiener);
+        NOOP_ARRAY(cd->lr.sgr);
+        NOOP_ONE(cd->mc.resize);
+    }
+
     for (int tx = 0; tx < N_RECT_TX_SIZES; tx++)
         for (int tp = 0; tp < N_TX_TYPES_PLUS_LL; tp++) {
             if (!real->itx.itxfm_add[tx][tp]) continue;
@@ -352,7 +532,6 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
 static void build_jobs(Bridge *br, Dav1dFrameContext *f)
 {
     const int hbd = !!f->seq_hdr->hbd;
-    const int bps = hbd ? 2 : 1;
     br->jobs = grow(br->jobs, &br->jobs_cap, br->n_rec + 1, sizeof(Av1TxJob));
     size_t ncf = 0;
     for (size_t i = 0; i < br->n_rec; i++) {
@@ -363,22 +542,9 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
             br->coefs[ncf + k] = hbd ? ((const int32_t *)r->cf)[k] : ((const int16_t *)r->cf)[k];
 
         /* plan et position, depuis l'adresse de destination */
-        int plane = 0, x = 0, y = 0;
-        for (int pl = 0; pl < 3; pl++) {
-            const uint8_t *base = f->cur.data[pl];
-            const ptrdiff_t stride = f->cur.stride[pl ? 1 : 0];
-            if (!base) continue;
-            const int ph = pl && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420
-                           ? (f->cur.p.h + 1) >> 1 : f->cur.p.h;
-            const uint8_t *d = r->dst;
-            if (d >= base && d < base + stride * (ph + 128)) {
-                const ptrdiff_t off = d - base;
-                plane = pl;
-                y = (int)(off / stride);
-                x = (int)((off % stride) / bps);
-                break;
-            }
-        }
+        int plane, x, y;
+        locate(f, r->dst, &plane, &x, &y);
+        br->ops[r->op_idx].aux0 = (int32_t)ncf;
         br->jobs[i] = (Av1TxJob){
             .coef_off = (uint32_t)ncf, .plane = (uint8_t)plane, .tx = (uint8_t)r->tx,
             .txtp = (uint8_t)r->txtp, .eob = (int16_t)r->eob, .x = (uint16_t)x, .y = (uint16_t)y,
@@ -434,10 +600,23 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     setup_dsp(br, f->dsp, hbd);
     br->saved_dsp = f->dsp;
     br->n_rec = 0;
+    br->n_ops = br->opool_n = br->ac_n = 0;
+    br->cur_ac_op = -1;
+    br->cur_ac_off = 0;
+    br->pend.valid = 0;
+    br->cur_f = f;
     f->dsp = &br->walk_dsp[hbd];
+    dav1d_av1gpu_edge_hook = edge_hook;
     dav1d_av1gpu_walk(f);
+    dav1d_av1gpu_edge_hook = NULL;
     f->dsp = br->saved_dsp;
     build_jobs(br, f);
+    br->fr.n_ops = (int)br->n_ops;
+    br->fr.ops = br->ops;
+    br->fr.op_pool = br->opool;
+    br->fr.n_ac = br->ac_n;
+    br->fr.has_inter = (f->frame_hdr->frame_type & 1) || f->frame_hdr->allow_intrabc;
+    br->fr.n_pair_err = br->pair_err;
 
     if (br->flags & AV1P1_CAPTURE) {
         /* la 2e passe CPU de dav1d suit : on capture ses transformées,
@@ -468,6 +647,12 @@ static void on_post(void *cookie, Dav1dFrameContext *f)
     br->fr.n_ipred = (int)br->n_ip;
     br->fr.ipred = br->ip;
     br->fr.ip_pool = br->ip_pool;
+    for (int i = 0; i < 3; i++) {
+        br->fr.ref_data[i] = f->cur.data[i];
+        br->fr.ref_stride[i] = f->cur.stride[i ? 1 : 0];
+    }
+    br->fr.ref_w4 = f->bw;
+    br->fr.ref_h4 = f->bh;
     br->cb(br->opaque, &br->fr);
 }
 
@@ -478,6 +663,7 @@ int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags)
     br->cb = cb;
     br->opaque = opaque;
     if (flags & AV1P1_CAPTURE) flags |= AV1P1_CPU_PASS2;
+    if (!(flags & AV1P1_CAPTURE)) flags &= ~AV1P1_NO_FILTERS;
     br->flags = flags;
     /* br vit autant que le processus (un par décodeur ouvert) */
     if (flags & AV1P1_CAPTURE) dav1d_av1gpu_set_post_cb(c, on_post);

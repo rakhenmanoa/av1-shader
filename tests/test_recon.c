@@ -1,0 +1,151 @@
+/*
+ * Test de la reconstruction complète d'une trame sur le GPU.
+ *
+ * Pour chaque trame entièrement intra (clé ou intra seule), le GPU
+ * reconstruit l'image à partir des opérations enregistrées (prédictions
+ * avec leurs bords construits sur le GPU, CFL, palette, résidus). dav1d
+ * refait la même trame sur le CPU sans aucun filtre (AV1P1_NO_FILTERS) ;
+ * on compare les deux images pixel par pixel.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <dav1d/dav1d.h>
+
+#include "av1_pass1.h"
+#include "av1_recon.h"
+#include "ivf.h"
+#include "vk.h"
+
+typedef struct Ctx {
+    VkCtx vk;
+    Av1Recon *rec;
+    long frames, compared, skipped, bad_frames, bad_pix, pair_err;
+    long ops, levels;
+    double gpu_us, plan_us;
+    int max_width;
+    int verbose;
+} Ctx;
+
+static void on_frame(void *opaque, const Av1P1Frame *fr)
+{
+    Ctx *c = opaque;
+    c->frames++;
+    c->pair_err = fr->n_pair_err;
+    if (!fr->has_capture) return;
+    if (fr->has_inter || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
+        c->skipped++;
+        return;
+    }
+    if (c->verbose) {
+        int k[5] = { 0 };
+        for (int i = 0; i < fr->n_ops; i++) k[fr->ops[i].kind]++;
+        fprintf(stderr, "  trame %ld : ops intra %d cflp %d cfla %d pal %d resid %d ; capture : %d prédictions, %d jobs\n",
+                c->frames - 1, k[0], k[1], k[2], k[3], k[4], fr->n_ipred, fr->n_jobs);
+    }
+    if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
+    const Av1ReconStats *st = av1_recon_stats(c->rec);
+    c->compared++;
+    c->ops += fr->n_ops;
+    c->levels += st->n_levels;
+    c->gpu_us += st->gpu_us;
+    c->plan_us += st->plan_us;
+    if (st->max_width > c->max_width) c->max_width = st->max_width;
+
+    const int layout = fr->seq->layout;
+    const int ssh = layout != DAV1D_PIXEL_LAYOUT_I444, ssv = layout == DAV1D_PIXEL_LAYOUT_I420;
+    const int np = layout == DAV1D_PIXEL_LAYOUT_I400 ? 1 : 3;
+    long bad = 0;
+    for (int p = 0; p < np; p++) {
+        const int w = (fr->ref_w4 * 4) >> (p ? ssh : 0), h = (fr->ref_h4 * 4) >> (p ? ssv : 0);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                const uint8_t *row = fr->ref_data[p] + (ptrdiff_t)y * fr->ref_stride[p];
+                const uint32_t ref = fr->seq->hbd ? ((const uint16_t *)row)[x] : row[x];
+                if (av1_recon_pixel(c->rec, p, x, y) != ref) {
+                    if (c->verbose && bad == 0) {
+                        fprintf(stderr, "  taille %dx%d, ops : %d\n", fr->width, fr->height, fr->n_ops);
+                        for (int i = 0; i < fr->n_ops; i++) {
+                            const Av1Op *o = &fr->ops[i];
+                            if (o->plane == 0 && o->x >= 64 && o->x < 192 && o->y >= 0 && o->y < 128)
+                                fprintf(stderr, "      [%d] k%d (%d,%d) %dx%d\n", i, o->kind, o->x, o->y, o->w, o->h);
+                            if (o->plane == p && x >= o->x && x < o->x + o->w && y >= o->y && y < o->y + o->h)
+                                fprintf(stderr, "    op %d kind %d mode %d (%d,%d) %dx%d angle %d flags %d tile %d,%d\n",
+                                        i, o->kind, o->mode, o->x, o->y, o->w, o->h, o->angle, o->flags, o->tile_w4, o->tile_h4);
+                        }
+                    }
+                    if (c->verbose && bad == 0)
+                        fprintf(stderr, "  trame %ld : 1re différence plan %d (%d,%d) gpu=%u dav1d=%u\n",
+                                c->frames - 1, p, x, y, av1_recon_pixel(c->rec, p, x, y), ref);
+                    bad++;
+                }
+            }
+    }
+    if (bad) c->bad_frames++;
+    c->bad_pix += bad;
+}
+
+static int run(Ctx *c, const char *path)
+{
+    IvfReader ivf;
+    if (ivf_open(&ivf, path)) { fprintf(stderr, "%s : impossible d'ouvrir\n", path); return 1; }
+    Dav1dSettings s;
+    dav1d_default_settings(&s);
+    s.n_threads = 1;
+    s.max_frame_delay = 1;
+    s.logger.callback = NULL;
+    Dav1dContext *d;
+    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, AV1P1_CAPTURE | AV1P1_NO_FILTERS)) {
+        fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
+        return 1;
+    }
+    long f0 = c->frames, c0 = c->compared, s0 = c->skipped, b0 = c->bad_pix;
+    uint8_t *buf = NULL;
+    size_t cap = 0, sz;
+    while ((sz = ivf_read_frame(&ivf, &buf, &cap, NULL)) > 0) {
+        Dav1dData data;
+        memcpy(dav1d_data_create(&data, sz), buf, sz);
+        do {
+            int r = dav1d_send_data(d, &data);
+            Dav1dPicture pic = { 0 };
+            while (dav1d_get_picture(d, &pic) == 0) dav1d_picture_unref(&pic);
+            if (r < 0 && r != DAV1D_ERR(EAGAIN)) { data.sz = 0; break; }
+        } while (data.sz);
+    }
+    Dav1dPicture pic = { 0 };
+    while (dav1d_get_picture(d, &pic) == 0) dav1d_picture_unref(&pic);
+    dav1d_close(&d);
+    free(buf);
+    ivf_close(&ivf);
+    const long bad = c->bad_pix - b0;
+    printf("%-22s %4ld trames, %3ld comparées (%ld inter ou IntraBC, ignorées)  %s\n",
+           strrchr(path, '/') ? strrchr(path, '/') + 1 : path, c->frames - f0, c->compared - c0,
+           c->skipped - s0, c->compared == c0 ? "rien à comparer" :
+           bad ? "ÉCHEC" : "identiques à dav1d");
+    return bad != 0;
+}
+
+int main(int argc, char **argv)
+{
+    Ctx c = { 0 };
+    int first = 1;
+    if (argc > 1 && !strcmp(argv[1], "-v")) { c.verbose = 1; first = 2; }
+    if (argc <= first) { fprintf(stderr, "usage : %s [-v] video.ivf [...]\n", argv[0]); return 1; }
+    if (vk_init(&c.vk, 1)) return 1;
+    c.rec = av1_recon_create(&c.vk);
+    if (!c.rec) return 1;
+    int bad = 0;
+    for (int i = first; i < argc; i++) bad += run(&c, argv[i]);
+    printf("Total : %ld trames reconstruites par le GPU, %ld opérations, %.1f vagues en moyenne "
+           "(plus large : %d opérations)\n", c.compared, c.ops,
+           c.compared ? (double)c.levels / c.compared : 0.0, c.max_width);
+    printf("Temps GPU %.1f ms, planification CPU %.1f ms\n", c.gpu_us / 1e3, c.plan_us / 1e3);
+    if (c.pair_err) printf("ATTENTION : %ld bords mal appariés\n", c.pair_err);
+    printf(bad || c.pair_err ? "RÉSULTAT : %ld pixels différents dans %ld trames\n"
+                : "RÉSULTAT : bit-exact (%ld pixel différent dans %ld trames)\n", c.bad_pix, c.bad_frames);
+    av1_recon_destroy(c.rec);
+    vk_destroy(&c.vk);
+    return bad != 0 || c.pair_err != 0;
+}

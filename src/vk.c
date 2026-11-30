@@ -287,8 +287,7 @@ void vk_pipe_destroy(VkCtx *ctx, VkPipe *p)
     memset(p, 0, sizeof(*p));
 }
 
-double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
-                        uint32_t gx, uint32_t gy, uint32_t gz)
+double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
 {
     VkCommandBuffer cb;
     VkCommandBufferAllocateInfo cbai = {
@@ -303,16 +302,24 @@ double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
     };
     vkBeginCommandBuffer(cb, &cbbi);
 
+    /* tampons distincts utilisés par l'ensemble des étapes */
+    VkBuf *uniq[64];
+    size_t nu = 0;
+    for (size_t s = 0; s < nsteps; s++)
+        for (uint32_t i = 0; i < steps[s].pipe->nbind; i++) {
+            VkBuf *b = steps[s].pipe->bound[i];
+            if (!b || !b->stg) continue;
+            size_t k = 0;
+            while (k < nu && uniq[k] != b) k++;
+            if (k == nu && nu < 64) uniq[nu++] = b;
+        }
+
     /* GPU dédié : transit -> VRAM avant le calcul */
-    int staged = 0;
-    for (uint32_t i = 0; i < p->nbind; i++) {
-        VkBuf *b = p->bound[i];
-        if (!b || !b->stg) continue;
-        VkBufferCopy rg = { 0, 0, b->size };
-        vkCmdCopyBuffer(cb, b->stg, b->buf, 1, &rg);
-        staged = 1;
+    for (size_t k = 0; k < nu; k++) {
+        VkBufferCopy rg = { 0, 0, uniq[k]->size };
+        vkCmdCopyBuffer(cb, uniq[k]->stg, uniq[k]->buf, 1, &rg);
     }
-    if (staged) {
+    if (nu) {
         VkMemoryBarrier up = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -326,14 +333,30 @@ double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
         vkCmdResetQueryPool(cb, ctx->tsq, 0, 2);
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->tsq, 0);
     }
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &p->set, 0, NULL);
-    if (p->pc_size)
-        vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p->pc_size, pc);
-    vkCmdDispatch(cb, gx, gy, gz);
+    VkMemoryBarrier cc = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+    };
+    const VkPipe *last = NULL;
+    for (size_t s = 0; s < nsteps; s++) {
+        const VkStep *st = &steps[s];
+        VkPipe *p = st->pipe;
+        if (s)
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &cc, 0, NULL, 0, NULL);
+        if (p != last) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &p->set, 0, NULL);
+            last = p;
+        }
+        if (p->pc_size)
+            vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p->pc_size, st->pc);
+        vkCmdDispatch(cb, st->gx, st->gy ? st->gy : 1, st->gz ? st->gz : 1);
+    }
     if (ctx->tsq)
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx->tsq, 1);
-    if (staged) {
+    if (nu) {
         /* VRAM -> transit après le calcul, pour que le CPU lise les résultats */
         VkMemoryBarrier down = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -341,11 +364,9 @@ double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
         };
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 1, &down, 0, NULL, 0, NULL);
-        for (uint32_t i = 0; i < p->nbind; i++) {
-            VkBuf *b = p->bound[i];
-            if (!b || !b->stg) continue;
-            VkBufferCopy rg = { 0, 0, b->size };
-            vkCmdCopyBuffer(cb, b->buf, b->stg, 1, &rg);
+        for (size_t k = 0; k < nu; k++) {
+            VkBufferCopy rg = { 0, 0, uniq[k]->size };
+            vkCmdCopyBuffer(cb, uniq[k]->buf, uniq[k]->stg, 1, &rg);
         }
     }
     VkMemoryBarrier mb = {
@@ -376,4 +397,11 @@ double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
             us = (double)(ts[1] - ts[0]) * ctx->ts_period_ns / 1000.0;
     }
     return us;
+}
+
+double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
+                        uint32_t gx, uint32_t gy, uint32_t gz)
+{
+    VkStep st = { p, pc, gx, gy, gz };
+    return vk_run_steps(ctx, &st, 1);
 }

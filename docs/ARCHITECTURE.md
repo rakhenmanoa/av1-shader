@@ -135,7 +135,7 @@ Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
 | 3     | **Hybride** : 1re passe dav1d sur CPU, export vers av1gpu   | ✅ vérifié  |
 | 3c    | Parcours des blocs (enregistreurs) -> jobs GPU, transformées sur vraies vidéos | ✅ bit-exact |
 | 4a    | Fonctions de prédiction intra en GLSL (tous les modes, CFL, palette), vérifiées sur les entrées capturées | ✅ bit-exact |
-| 4b    | Bords construits par le GPU + reconstruction intra par vagues -> images clés complètes | à faire |
+| 4b    | Bords construits par le GPU + reconstruction par vagues -> images clés complètes (hors IntraBC) | ✅ bit-exact |
 | 5     | Deblocking + CDEF + loop restoration → **1re image clé décodée** | à faire |
 | 6     | Inter : syntaxe + MC 8-tap, compound, OBMC, warped, refmvs  | à faire     |
 | 7     | Film grain, superres, sortie vers mpv (dmabuf / Vulkan)     | à faire     |
@@ -175,9 +175,43 @@ Vérification en deux temps :
    mode, angle et drapeaux, AC de CFL, palette) et sa sortie ; le GPU refait
    la prédiction depuis les mêmes entrées. 87 492 prédictions sur les 10
    vidéos de test, tous modes confondus : identiques.
-2. **à faire** — le GPU construit lui-même les bords à partir de sa propre
-   reconstruction, avec un ordonnancement par vagues (chaque bloc attend
-   ses voisins du dessus et de gauche), et on compare des images entières.
+2. **fait** — `test_recon` : le GPU construit lui-même les bords à partir de
+   sa propre reconstruction (voir ci-dessous) et on compare des images
+   entières à celles de dav1d.
+
+## Reconstruction d'une trame par vagues (étape 4b)
+
+**Enregistrement.** Pendant le parcours, le pont note chaque opération de
+pixels dans l'ordre de dav1d (`Av1Op`) : prédiction intra, CFL (AC puis
+prédiction), palette, résidu. Une prédiction a besoin de ce que
+`dav1d_prepare_intra_edges()` calcule (voisins disponibles, fin de tuile,
+haut-droite et bas-gauche autorisés) : le patch de dav1d ajoute un point
+d'accroche (`dav1d_av1gpu_edge_hook`) appelé à la fin de cette fonction ;
+le pont l'apparie avec la prédiction qui suit.
+
+**Bords sur le GPU.** `shaders/recon_pred.comp` porte `prepare_intra_edges` :
+il lit les voisins dans l'image que le GPU est en train de construire.
+Comme les filtres passent après la reconstruction complète de la trame,
+l'image lue est toujours non filtrée, ce qui équivaut aux « bords avant
+filtre » que dav1d garde en réserve pour la ligne du haut de chaque
+superbloc.
+
+**Vagues.** `src/av1_recon.c` donne à chaque opération un niveau :
+1 + le plus haut niveau des pixels qu'elle lit (carte par cellule de 4×4
+pixels : bord haut sur 2× la largeur, bord gauche sur 2× la hauteur, luma
+du CFL, bloc propre pour le résidu). Les opérations d'un même niveau sont
+indépendantes. Le GPU exécute les niveaux dans l'ordre, dans un seul tampon
+de commandes (`vk_run_steps`, une barrière entre chaque dispatch) : d'abord
+les prédictions (une invocation par opération), puis les résidus (un
+workgroup par bloc, `itx.comp -DRECON` qui ajoute directement aux pixels).
+
+**Vérification.** `test_recon` : la 2e passe de dav1d est refaite sur le CPU
+avec tous les filtres remplacés par des fonctions vides (`AV1P1_NO_FILTERS`),
+donc l'image obtenue est la reconstruction pure ; on la compare pixel par
+pixel à celle du GPU. Trois erreurs volontaires (haut-droite jamais
+disponible, dépendance de gauche ignorée, CFL qui n'attend pas son AC) sont
+détectées. Les trames inter et celles qui utilisent IntraBC (qui passe par
+la compensation de mouvement) sont ignorées pour l'instant.
 
 ## Choix techniques
 

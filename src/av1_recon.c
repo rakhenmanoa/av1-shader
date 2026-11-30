@@ -1,0 +1,250 @@
+/* av1gpu — reconstruction d'une trame sur le GPU (planification par vagues) */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "av1_recon.h"
+#include "recon_pred_spv.h"
+#include "recon_resid_spv.h"
+
+struct Av1Recon {
+    VkCtx *vk;
+    VkPipe pred, resid;
+    VkBuf bops, bpool, bpix, bac, bcoef;
+    int have_bufs;
+    int nplanes;
+    int pw[3], ph[3];         /* taille des plans (alignée sur 128) */
+    int pst[3];               /* pas, en pixels */
+    int poff[3];              /* début de chaque plan dans le tampon de pixels */
+    Av1ReconStats st;
+};
+
+typedef struct PC {
+    int32_t i[12];
+} PC;
+
+static double now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
+}
+
+Av1Recon *av1_recon_create(VkCtx *vk)
+{
+    Av1Recon *r = calloc(1, sizeof(*r));
+    if (!r) return NULL;
+    r->vk = vk;
+    if (vk_pipe_create(vk, &r->pred, recon_pred_spv, sizeof(recon_pred_spv), 4, 48) ||
+        vk_pipe_create(vk, &r->resid, recon_resid_spv, sizeof(recon_resid_spv), 3, 48)) {
+        free(r);
+        return NULL;
+    }
+    return r;
+}
+
+static void free_bufs(Av1Recon *r)
+{
+    if (!r->have_bufs) return;
+    vk_buf_destroy(r->vk, &r->bops);
+    vk_buf_destroy(r->vk, &r->bpool);
+    vk_buf_destroy(r->vk, &r->bpix);
+    vk_buf_destroy(r->vk, &r->bac);
+    vk_buf_destroy(r->vk, &r->bcoef);
+    r->have_bufs = 0;
+}
+
+void av1_recon_destroy(Av1Recon *r)
+{
+    if (!r) return;
+    free_bufs(r);
+    vk_pipe_destroy(r->vk, &r->pred);
+    vk_pipe_destroy(r->vk, &r->resid);
+    free(r);
+}
+
+const Av1ReconStats *av1_recon_stats(const Av1Recon *r) { return &r->st; }
+
+uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y)
+{
+    const uint32_t *p = r->bpix.map;
+    return p[r->poff[plane] + (size_t)y * r->pst[plane] + x];
+}
+
+/* ---- niveaux -------------------------------------------------------------- */
+
+typedef struct Map {
+    int32_t *v;
+    int cw, ch;   /* en cellules de 4x4 pixels */
+} Map;
+
+static int map_max(const Map *m, int x0, int y0, int x1, int y1)
+{
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    int cx0 = x0 >> 2, cy0 = y0 >> 2, cx1 = (x1 + 3) >> 2, cy1 = (y1 + 3) >> 2;
+    if (cx1 > m->cw) cx1 = m->cw;
+    if (cy1 > m->ch) cy1 = m->ch;
+    int r = 0;
+    for (int y = cy0; y < cy1; y++)
+        for (int x = cx0; x < cx1; x++)
+            if (m->v[y * m->cw + x] > r) r = m->v[y * m->cw + x];
+    return r;
+}
+
+static void map_set(Map *m, int x0, int y0, int x1, int y1, int v)
+{
+    int cx0 = x0 >> 2, cy0 = y0 >> 2, cx1 = (x1 + 3) >> 2, cy1 = (y1 + 3) >> 2;
+    if (cx1 > m->cw) cx1 = m->cw;
+    if (cy1 > m->ch) cy1 = m->ch;
+    for (int y = cy0; y < cy1; y++)
+        for (int x = cx0; x < cx1; x++)
+            m->v[y * m->cw + x] = v;
+}
+
+int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
+{
+    VkCtx *vk = r->vk;
+    free_bufs(r);
+    memset(&r->st, 0, sizeof(r->st));
+    const double t0 = now_us();
+
+    const int layout = fr->seq->layout;
+    const int ssh = layout != DAV1D_PIXEL_LAYOUT_I444;
+    const int ssv = layout == DAV1D_PIXEL_LAYOUT_I420;
+    r->nplanes = layout == DAV1D_PIXEL_LAYOUT_I400 ? 1 : 3;
+    const int Wp = (fr->width + 127) & ~127, Hp = (fr->height + 127) & ~127;
+    size_t total = 0;
+    for (int p = 0; p < 3; p++) {
+        r->pw[p] = p && r->nplanes > 1 ? Wp >> ssh : Wp;
+        r->ph[p] = p && r->nplanes > 1 ? Hp >> ssv : Hp;
+        if (p >= r->nplanes) r->pw[p] = r->ph[p] = 0;
+        r->pst[p] = r->pw[p];
+        r->poff[p] = (int)total;
+        total += (size_t)r->pw[p] * r->ph[p];
+    }
+
+    const int n = fr->n_ops;
+    const Av1Op *ops = fr->ops;
+    Map maps[3];
+    for (int p = 0; p < 3; p++) {
+        maps[p].cw = r->pw[p] >> 2;
+        maps[p].ch = r->ph[p] >> 2;
+        maps[p].v = calloc((size_t)maps[p].cw * maps[p].ch + 1, 4);
+    }
+    int32_t *level = malloc((size_t)(n + 1) * 4);
+    int maxl = 0;
+    for (int i = 0; i < n; i++) {
+        const Av1Op *o = &ops[i];
+        Map *m = &maps[o->plane];
+        int rd = 0;
+        switch (o->kind) {
+        case AV1_OP_INTRA:
+        case AV1_OP_CFL_PRED:
+            if (o->flags & AV1_OPF_TOP)
+                rd = map_max(m, o->x - 1, o->y - 1, o->x + 2 * o->w, o->y);
+            if (o->flags & AV1_OPF_LEFT) {
+                int v = map_max(m, o->x - 1, o->y, o->x, o->y + 2 * o->h);
+                if (v > rd) rd = v;
+            }
+            if (o->kind == AV1_OP_CFL_PRED && level[o->aux2] > rd) rd = level[o->aux2];
+            break;
+        case AV1_OP_CFL_AC: {
+            const int vw = (o->w - 4 * o->a) << (o->flags & 1);
+            const int vh = (o->h - 4 * o->b) << ((o->flags >> 1) & 1);
+            rd = map_max(&maps[0], o->mode, o->angle, o->mode + vw, o->angle + vh);
+            break;
+        }
+        case AV1_OP_RESID:
+            rd = map_max(m, o->x, o->y, o->x + o->w, o->y + o->h);
+            break;
+        default:
+            break;
+        }
+        level[i] = rd + 1;
+        if (level[i] > maxl) maxl = level[i];
+        if (o->kind != AV1_OP_CFL_AC)
+            map_set(m, o->x, o->y, o->x + o->w, o->y + o->h, level[i]);
+    }
+    for (int p = 0; p < 3; p++) free(maps[p].v);
+
+    /* tri par (niveau, prédiction avant résidu) */
+    const int nkeys = 2 * (maxl + 1);
+    uint32_t *start = calloc((size_t)nkeys + 1, 4);
+    for (int i = 0; i < n; i++) start[2 * level[i] + (ops[i].kind == AV1_OP_RESID) + 1]++;
+    for (int k = 0; k < nkeys; k++) start[k + 1] += start[k];
+    uint32_t *fill = malloc((size_t)(nkeys + 1) * 4);
+    memcpy(fill, start, (size_t)(nkeys + 1) * 4);
+
+    /* taille de la réserve : palette et indices, la plus haute position utilisée */
+    size_t pool_need = 4;
+    for (int i = 0; i < n; i++)
+        if (ops[i].kind == AV1_OP_PAL) {
+            size_t e = (size_t)ops[i].aux1 + (size_t)ops[i].w * ops[i].h / 2;
+            if (e > pool_need) pool_need = e;
+        }
+
+    if (vk_buf_create(vk, &r->bops, (size_t)(n ? n : 1) * sizeof(Av1Op)) ||
+        vk_buf_create(vk, &r->bpool, pool_need * 4) ||
+        vk_buf_create(vk, &r->bpix, total * 4) ||
+        vk_buf_create(vk, &r->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
+        vk_buf_create(vk, &r->bcoef, (fr->n_coefs ? fr->n_coefs : 1) * 4)) {
+        free(level); free(start); free(fill);
+        return -1;
+    }
+    r->have_bufs = 1;
+    Av1Op *sorted = r->bops.map;
+    for (int i = 0; i < n; i++)
+        sorted[fill[2 * level[i] + (ops[i].kind == AV1_OP_RESID)]++] = ops[i];
+    if (fr->op_pool) {
+        size_t have = pool_need;
+        memcpy(r->bpool.map, fr->op_pool, have * 4);
+    }
+    memset(r->bpix.map, 0, total * 4);
+    memset(r->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
+    if (fr->n_coefs) memcpy(r->bcoef.map, fr->coefs, fr->n_coefs * 4);
+
+    VkBuf *bp[4] = { &r->bops, &r->bpool, &r->bpix, &r->bac };
+    VkBuf *br_[3] = { &r->bops, &r->bcoef, &r->bpix };
+    vk_pipe_bind(vk, &r->pred, bp);
+    vk_pipe_bind(vk, &r->resid, br_);
+
+    /* étapes : une ou deux par niveau */
+    const int bdmax = (1 << (fr->seq->hbd * 2 + 8)) - 1;
+    size_t cap = 2 * (size_t)maxl + 4, ns = 0;
+    VkStep *steps = malloc(cap * sizeof(VkStep));
+    PC *pcs = malloc(cap * sizeof(PC));
+    r->st.n_levels = maxl;
+    for (int l = 1; l <= maxl; l++) {
+        const uint32_t np = start[2 * l + 1] - start[2 * l];
+        const uint32_t nr = start[2 * l + 2] - start[2 * l + 1];
+        if (np > (uint32_t)r->st.max_width) r->st.max_width = (int)np;
+        if (nr + np > (uint32_t)r->st.max_width) r->st.max_width = (int)(nr + np);
+        if (np) {
+            if (ns >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+            PC *c = &pcs[ns];
+            *c = (PC){ { bdmax, (int32_t)start[2 * l], (int32_t)np, 0,
+                         r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2], 0, 0 } };
+            steps[ns] = (VkStep){ &r->pred, c, (np + 63) / 64, 1, 1 };
+            ns++;
+        }
+        for (uint32_t done = 0; done < nr; done += 65535) {
+            const uint32_t cnt = nr - done < 65535 ? nr - done : 65535;
+            if (ns >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+            PC *c = &pcs[ns];
+            *c = (PC){ { bdmax, (int32_t)(start[2 * l + 1] + done),
+                         r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
+                         0, 0, 0, 0 } };
+            steps[ns] = (VkStep){ &r->resid, c, cnt, 1, 1 };
+            ns++;
+        }
+    }
+    /* les pointeurs de constantes doivent rester valides : pcs ne bouge plus ici */
+    for (size_t k = 0; k < ns; k++) steps[k].pc = &pcs[k];
+    r->st.plan_us = now_us() - t0;
+    r->st.gpu_us = vk_run_steps(vk, steps, ns);
+    free(steps); free(pcs); free(level); free(start); free(fill);
+    return 0;
+}

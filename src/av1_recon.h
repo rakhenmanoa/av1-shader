@@ -1,0 +1,35 @@
+/* av1gpu — reconstruction d'une trame sur le GPU à partir des opérations
+ * enregistrées par le pont (av1_pass1.h).
+ *
+ * Planification : chaque opération reçoit un « niveau » = 1 + le plus haut
+ * niveau des pixels qu'elle lit (voisins de prédiction, luma de CFL, son
+ * propre bloc pour le résidu). Les opérations d'un même niveau sont
+ * indépendantes : le GPU les exécute ensemble, niveau après niveau. */
+#ifndef AV1GPU_AV1_RECON_H
+#define AV1GPU_AV1_RECON_H
+
+#include "av1_pass1.h"
+#include "vk.h"
+
+typedef struct Av1Recon Av1Recon;
+
+Av1Recon *av1_recon_create(VkCtx *vk);
+void av1_recon_destroy(Av1Recon *r);
+
+/* Reconstruit la trame (image sans filtres). Retourne 0 si réussi.
+ * Les pixels sont ensuite lus avec av1_recon_pixel(). */
+int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr);
+
+/* Pixel (x, y) du plan p de la dernière trame reconstruite */
+uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y);
+
+/* Statistiques de la dernière trame */
+typedef struct Av1ReconStats {
+    int n_levels;          /* vagues */
+    int max_width;         /* opérations dans la plus large vague */
+    double gpu_us;         /* temps GPU */
+    double plan_us;        /* temps de planification (CPU) */
+} Av1ReconStats;
+const Av1ReconStats *av1_recon_stats(const Av1Recon *r);
+
+#endif
