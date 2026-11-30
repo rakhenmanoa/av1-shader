@@ -1,13 +1,16 @@
 # av1gpu
 
-Décodeur AV1 dont tout le travail lourd tourne en **shaders Vulkan compute**.
-Le CPU ne lit que le conteneur et les en-têtes.
+Décodeur AV1 **hybride** : le CPU décode le flux (1re passe de dav1d,
+légèrement patchée), et toute la reconstruction tourne en **shaders Vulkan
+compute** (transformées, prédiction, filtres).
 
 **État : ça ne décode pas encore de vidéo.** Fait, et vérifié contre dav1d :
 
 - runtime Vulkan (GPU intégrés et dédiés : Adreno, Intel, NVIDIA, AMD) ;
 - analyse complète des en-têtes de séquence et de trame, découpage des tuiles ;
-- décodeur arithmétique AV1 (msac) en shader ;
+- décodeur arithmétique AV1 (msac) en shader (conservé en option : trop lent
+  pour une seule tuile, voir `bench_msac`) ;
+- export de la 1re passe de dav1d (blocs, coefficients) vers av1gpu ;
 - transformées inverses AV1 complètes en shader.
 
 Voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le plan complet.
@@ -51,11 +54,13 @@ Variables d'environnement :
 Sur NVIDIA, vérifier que Vulkan voit la carte : `vulkaninfo --summary`
 (paquet `vulkan-tools`, et `nvidia-utils` pour le pilote propriétaire).
 
-## Test bit-exact contre dav1d
+## dav1d patché (1re passe) et tests
 
 ```sh
-git clone --depth 1 https://code.videolan.org/videolan/dav1d.git
+git clone https://code.videolan.org/videolan/dav1d.git
 cd dav1d
+git checkout 114adddfa8b6f783c3deff10fe61b112329f1810
+git apply ../av1-shader/patches/dav1d-av1gpu-pass1.patch
 meson setup build -Denable_asm=false -Ddefault_library=static -Denable_tools=false -Denable_tests=false -Dbitdepths=8,16
 ninja -C build
 cd ..
@@ -72,6 +77,8 @@ ninja -C build
 | `test_msac`  | décodeur arithmétique : ~4,7 millions de symboles + état des CDF |
 | `test_parse` | en-têtes de séquence et de trame, image par image, contre libdav1d |
 | `bench_msac` | vitesse du décodeur arithmétique : GPU (mémoire globale / partagée) contre CPU |
+| `av1gpu-pass1 x.ivf --verify` | la 1re passe exporte tout : images reconstruites depuis elle seule == dav1d |
+| `av1gpu-pass1 x.ivf -v` | blocs et coefficients par trame, part du temps CPU qui reviendra au GPU |
 
 Chaque test affiche `RÉSULTAT : bit-exact` (ou `tous les en-têtes identiques`)
 quand tout correspond.

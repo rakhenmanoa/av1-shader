@@ -1,40 +1,77 @@
 # av1gpu — architecture d'un décodeur AV1 en shaders Vulkan
 
-## Principe
+## Principe : décodeur hybride
 
 AV1 sépare proprement **l'analyse syntaxique** (lire le flux : partitions, modes,
 vecteurs de mouvement, coefficients) et **la reconstruction** (calculer les
-pixels). L'analyse ne dépend jamais des pixels reconstruits. On peut donc
-décoder toute la syntaxe d'une trame d'abord, puis reconstruire ensuite,
-étage par étage, chaque étage étant un shader compute.
+pixels). L'analyse ne dépend jamais des pixels reconstruits.
+
+- **CPU** : l'analyse syntaxique, c'est-à-dire le décodage entropique. C'est un
+  travail strictement séquentiel, où un cœur CPU est 12 à 60 fois plus rapide
+  qu'un cœur GPU (mesures `bench_msac` ci-dessous). On utilise la 1re passe
+  de dav1d, conforme et optimisée (assembleur NEON sur ARM).
+- **GPU** : toute la reconstruction, massivement parallèle.
 
 ```
- CPU (léger)                 GPU (Vulkan compute)
- ───────────                 ─────────────────────────────────────────────────────────
- IVF/OBU démux   ──────►  [1] entropie      1 invocation par tuile
- en-têtes seq/trame         (msac + CDF)    -> BlockInfo[] + coefficients
-                                │
-                                ▼
-                          [2] itx           1 workgroup par bloc de transformée   ✅ FAIT
-                                │           -> résidus
-                                ▼
-                          [3] prédiction    inter : parallèle sur tous les blocs
-                              + recon       intra : front d'onde (dépend des voisins)
-                                ▼
-                          [4] deblocking    arêtes verticales puis horizontales
-                          [5] CDEF          par bloc 8x8
-                          [6] superres + loop restoration (Wiener / sgrproj)
-                          [7] film grain    à l'affichage seulement
-                                ▼
-                          image -> mpv / affichage (sans recopie vers le CPU)
+ CPU (dav1d, 1re passe)              GPU (Vulkan compute)
+ ──────────────────────              ─────────────────────────────────────────────
+ IVF/OBU démux, en-têtes
+ entropie (1 cœur par tuile/trame)
+   -> Av1Block[] (modes, MV, tx)     [2] itx           1 workgroup par bloc   ✅ FAIT
+   -> coefficients, types tx  ────►        │           -> résidus
+   -> palettes, CDEF, LR                    ▼
+      (mémoire partagée sur mobile)  [3] prédiction    inter : parallèle
+                                         + recon       intra : front d'onde
+                                            ▼
+                                     [4] deblocking  [5] CDEF  [6] superres + LR
+                                     [7] film grain    à l'affichage seulement
+                                            ▼
+                                     image -> affichage (sans recopie vers le CPU)
 ```
 
-Le CPU ne fait que ce qui coûte quelques octets par trame : lire le conteneur et
-les en-têtes. Tout le travail lourd, entropie comprise, est sur le GPU.
+### Pourquoi pas l'entropie sur GPU
+
+C'était le plan initial (`shaders/msac.glsl` existe et est bit-exact). Le
+banc `bench_msac` sur le PC de développement, temps par symbole pour un flux :
+
+| Matériel                        | ns / symbole | vs CPU |
+|---------------------------------|-------------:|-------:|
+| CPU, dav1d en C (sans asm)      | 28           | —      |
+| RTX 2060, CDF en mémoire partagée | 330        | ×12    |
+| Intel UHD 630                   | 1 700        | ×60    |
+
+Un cœur de GPU seul est lent (fréquence plus basse, exécution dans l'ordre,
+pas de prédiction de branchement) ; le GPU n'est rapide qu'avec des milliers
+de fils en parallèle, impossible quand chaque symbole dépend du précédent.
+Avec 64 flux en parallèle la RTX atteint 190 Msymboles/s, mais une vraie
+vidéo n'a que 1 à 8 tuiles par trame.
+
+### Le patch dav1d (`patches/dav1d-av1gpu-pass1.patch`)
+
+Quand dav1d décode plusieurs trames en parallèle, il découpe déjà chaque
+trame en deux passes : (1) entropie, qui range blocs et coefficients dans
+`f->frame_thread`, (2) reconstruction. Le patch (≈ 80 lignes) :
+
+- ajoute un rappel `dav1d_av1gpu_set_pass1_cb()` : en mode mono-thread,
+  dav1d ne fait plus que la passe 1 puis appelle av1gpu ;
+- alloue les tampons de passe 1 dans ce mode (`DAV1D_USES_2PASS`) ;
+- option de test : refaire la passe 2 de dav1d sur le CPU à partir des seules
+  données exportées.
+
+`src/av1_pass1.c` est le seul fichier d'av1gpu qui lit les structures
+internes de dav1d. Il remet aussi à zéro les coefficients après usage : la
+passe 1 n'écrit que les coefficients non nuls et suppose le tampon à zéro.
+
+`av1gpu-pass1 video.ivf --verify` vérifie que (1) les images reconstruites
+depuis les seules données de passe 1 sont identiques à dav1d normal, et
+(2) les données exportées sont les mêmes avec ou sans passe 2 CPU.
+
+Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
+(2026-11-26).
 
 ## Les vrais points durs (à connaître avant de se lancer)
 
-1. **L'entropie est séquentielle.** Le décodeur arithmétique (msac) lit un
+1. **L'entropie est séquentielle** (d'où le choix hybride ci-dessus). Le décodeur arithmétique (msac) lit un
    symbole après l'autre et adapte ses probabilités (CDF) à chaque symbole.
    La seule parallélisation possible est **par tuile** : chaque tuile est
    indépendante. Une vidéo 1080p a souvent 2 à 8 tuiles. Seules 2 à 8
@@ -69,8 +106,9 @@ les en-têtes. Tout le travail lourd, entropie comprise, est sur le GPU.
 | 0     | Runtime Vulkan, démux IVF/OBU, en-tête de séquence          | ✅ fait     |
 | 1     | Transformées inverses, 19 tailles × 16 types + WHT, 8/10 b  | ✅ bit-exact|
 | 2     | En-tête de trame complet (quant, segmentation, filtres, tuiles) | ✅ identique à dav1d |
-| 3a    | Décodeur arithmétique (msac) en GLSL                        | ✅ bit-exact|
-| 3b    | Tables de CDF par défaut + syntaxe **intra seulement** en shader | à faire |
+| 3a    | Décodeur arithmétique (msac) en GLSL — conservé en option   | ✅ bit-exact|
+| 3     | **Hybride** : 1re passe dav1d sur CPU, export vers av1gpu   | ✅ vérifié  |
+| 3c    | Parcours des blocs sur CPU -> listes de travail GPU (TxBlock…) | à faire |
 | 4     | Prédiction intra (directionnelle, smooth, paeth, CFL, palette, filter-intra) en front d'onde | à faire |
 | 5     | Deblocking + CDEF + loop restoration → **1re image clé décodée** | à faire |
 | 6     | Inter : syntaxe + MC 8-tap, compound, OBMC, warped, refmvs  | à faire     |

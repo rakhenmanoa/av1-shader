@@ -63,6 +63,11 @@ if(DAV1D_LIB)
   get_filename_component(DAV1D_SRC_DIR "${DAV1D_BUILD_DIR}" DIRECTORY)
   set(DAV1D_INCLUDES ${DAV1D_SRC_DIR}/include ${DAV1D_BUILD_DIR}/include)
 
+  # outil hybride : 1re passe de dav1d (patchée) sur le CPU
+  add_executable(av1gpu-pass1 src/main_pass1.c src/av1_pass1.c)
+  target_include_directories(av1gpu-pass1 PRIVATE ${DAV1D_INCLUDES} ${DAV1D_SRC_DIR} ${DAV1D_BUILD_DIR})
+  target_link_libraries(av1gpu-pass1 av1gpu ${DAV1D_LIB} Threads::Threads m)
+
   add_executable(test_itx tests/test_itx.c)
   target_link_libraries(test_itx av1gpu ${DAV1D_LIB} Threads::Threads m)
 

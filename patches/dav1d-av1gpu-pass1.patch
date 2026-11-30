@@ -1,0 +1,157 @@
+diff --git a/src/decode.c b/src/decode.c
+index a5f044d..694ca63 100644
+--- a/src/decode.c
++++ b/src/decode.c
+@@ -2652,7 +2652,7 @@ int dav1d_decode_tile_sbrow(Dav1dTaskContext *const t) {
+                                      ts->tiling.row, t->frame_thread.pass);
+     }
+ 
+-    if (IS_INTER_OR_SWITCH(f->frame_hdr) && c->n_fc > 1) {
++    if (IS_INTER_OR_SWITCH(f->frame_hdr) && DAV1D_USES_2PASS(c)) {
+         const int sby = (t->by - ts->tiling.row_start) >> f->sb_shift;
+         int (*const lowest_px)[2] = ts->lowest_pixel[sby];
+         for (int n = 0; n < 7; n++)
+@@ -2813,7 +2813,7 @@ int dav1d_decode_frame_init(Dav1dFrameContext *const f) {
+ 
+     const int n_ts = f->frame_hdr->tiling.cols * f->frame_hdr->tiling.rows;
+     if (n_ts != f->n_ts) {
+-        if (c->n_fc > 1) {
++        if (DAV1D_USES_2PASS(c)) {
+             dav1d_free(f->frame_thread.tile_start_off);
+             f->frame_thread.tile_start_off =
+                 dav1d_malloc(ALLOC_TILE, sizeof(*f->frame_thread.tile_start_off) * n_ts);
+@@ -2845,7 +2845,7 @@ int dav1d_decode_frame_init(Dav1dFrameContext *const f) {
+     const int num_sb128 = f->sb128w * f->sb128h;
+     const uint8_t *const size_mul = ss_size_mul[f->cur.p.layout];
+     const int hbd = !!f->seq_hdr->hbd;
+-    if (c->n_fc > 1) {
++    if (DAV1D_USES_2PASS(c)) {
+         const unsigned sb_step4 = f->sb_step * 4;
+         int tile_idx = 0;
+         for (int tile_row = 0; tile_row < f->frame_hdr->tiling.rows; tile_row++) {
+@@ -3053,7 +3053,7 @@ int dav1d_decode_frame_init(Dav1dFrameContext *const f) {
+             goto error;
+         }
+         f->lf.level[1] = (void*)((uint8_t*)f->lf.level[0] + level_bytes);
+-        if (c->n_fc > 1) {
++        if (DAV1D_USES_2PASS(c)) {
+             dav1d_free(f->frame_thread.b);
+             f->frame_thread.b = dav1d_malloc(ALLOC_BLOCK, sizeof(*f->frame_thread.b) *
+                                              num_sb128 * 32 * 32);
+@@ -3216,7 +3216,7 @@ int dav1d_decode_frame_init_cdf(Dav1dFrameContext *const f) {
+             }
+ 
+             setup_tile(&f->ts[j], f, data, tile_sz, tile_row, tile_col++,
+-                       c->n_fc > 1 ? f->frame_thread.tile_start_off[j] : 0);
++                       DAV1D_USES_2PASS(c) ? f->frame_thread.tile_start_off[j] : 0);
+ 
+             if (tile_col == f->frame_hdr->tiling.cols) {
+                 tile_col = 0;
+@@ -3249,6 +3249,57 @@ int dav1d_decode_frame_main(Dav1dFrameContext *const f) {
+     t->f = f;
+     t->frame_thread.pass = 0;
+ 
++    if (c->av1gpu_pass1_cb) {
++        /* av1gpu : 1re passe seulement (entropie + vecteurs de mouvement),
++         * puis le rappel ; pas de reconstruction ni de filtres sur le CPU. */
++        t->frame_thread.pass = 1;
++        for (int n = 0; n < f->sb128w * f->frame_hdr->tiling.rows; n++)
++            reset_context(&f->a[n], IS_KEY_OR_INTRA(f->frame_hdr), 1);
++        for (int tile_row = 0; tile_row < f->frame_hdr->tiling.rows; tile_row++) {
++            const int sbh_end =
++                imin(f->frame_hdr->tiling.row_start_sb[tile_row + 1], f->sbh);
++            for (int sby = f->frame_hdr->tiling.row_start_sb[tile_row];
++                 sby < sbh_end; sby++)
++            {
++                t->by = sby << (4 + f->seq_hdr->sb128);
++                const int by_end = (t->by + f->sb_step) >> 1;
++                if (f->frame_hdr->use_ref_frame_mvs)
++                    f->c->refmvs_dsp.load_tmvs(&f->rf, tile_row,
++                                               0, f->bw >> 1, t->by >> 1, by_end);
++                for (int tile_col = 0; tile_col < f->frame_hdr->tiling.cols; tile_col++) {
++                    t->ts = &f->ts[tile_row * f->frame_hdr->tiling.cols + tile_col];
++                    if (dav1d_decode_tile_sbrow(t)) goto error;
++                }
++                if (IS_INTER_OR_SWITCH(f->frame_hdr))
++                    dav1d_refmvs_save_tmvs(&f->c->refmvs_dsp, &t->rt,
++                                           0, f->bw >> 1, t->by >> 1, by_end);
++            }
++        }
++        c->av1gpu_pass1_cb(c->av1gpu_cookie, f);
++        if (!c->av1gpu_cpu_pass2) return 0;
++
++        /* Test : 2e passe de dav1d (reconstruction + filtres) à partir des
++         * seules données de la 1re passe. Image identique = export complet. */
++        t->frame_thread.pass = 2;
++        for (int n = 0; n < f->sb128w * f->frame_hdr->tiling.rows; n++)
++            reset_context(&f->a[n], IS_KEY_OR_INTRA(f->frame_hdr), 2);
++        for (int tile_row = 0; tile_row < f->frame_hdr->tiling.rows; tile_row++) {
++            const int sbh_end =
++                imin(f->frame_hdr->tiling.row_start_sb[tile_row + 1], f->sbh);
++            for (int sby = f->frame_hdr->tiling.row_start_sb[tile_row];
++                 sby < sbh_end; sby++)
++            {
++                t->by = sby << (4 + f->seq_hdr->sb128);
++                for (int tile_col = 0; tile_col < f->frame_hdr->tiling.cols; tile_col++) {
++                    t->ts = &f->ts[tile_row * f->frame_hdr->tiling.cols + tile_col];
++                    if (dav1d_decode_tile_sbrow(t)) goto error;
++                }
++                f->bd_fn.filter_sbrow(f, sby);
++            }
++        }
++        return 0;
++    }
++
+     for (int n = 0; n < f->sb128w * f->frame_hdr->tiling.rows; n++)
+         reset_context(&f->a[n], IS_KEY_OR_INTRA(f->frame_hdr), 0);
+ 
+diff --git a/src/internal.h b/src/internal.h
+index 6c3b9e8..0d9589c 100644
+--- a/src/internal.h
++++ b/src/internal.h
+@@ -91,6 +91,12 @@ enum TaskType {
+ };
+ 
+ struct Dav1dContext {
++    /* av1gpu : si défini, chaque trame ne passe que par la 1re passe
++     * (décodage entropique), puis ce rappel reçoit le contexte de trame.
++     * La reconstruction et les filtres CPU sont sautés. */
++    void (*av1gpu_pass1_cb)(void *cookie, struct Dav1dFrameContext *f);
++    void *av1gpu_cookie;
++    int av1gpu_cpu_pass2; /* test : refaire la 2e passe sur le CPU après le rappel */
+     Dav1dFrameContext *fc;
+     unsigned n_fc;
+ 
+@@ -458,4 +464,11 @@ struct Dav1dTaskContext {
+     } task_thread;
+ };
+ 
++int dav1d_av1gpu_set_pass1_cb(Dav1dContext *c,
++                              void (*cb)(void *cookie, Dav1dFrameContext *f),
++                              void *cookie, int cpu_pass2);
++
++/* av1gpu : tampons de 1re passe nécessaires (multi-trames ou export) */
++#define DAV1D_USES_2PASS(c) ((c)->n_fc > 1 || (c)->av1gpu_pass1_cb)
++
+ #endif /* DAV1D_SRC_INTERNAL_H */
+diff --git a/src/lib.c b/src/lib.c
+index a97ef1f..031014d 100644
+--- a/src/lib.c
++++ b/src/lib.c
+@@ -746,3 +746,16 @@ void dav1d_data_unref(Dav1dData *const buf) {
+ void dav1d_data_props_unref(Dav1dDataProps *const props) {
+     dav1d_data_props_unref_internal(props);
+ }
++
++/* av1gpu : installe le rappel de 1re passe. Exige n_threads = 1 et
++ * max_frame_delay = 1 (pas de threads de trames ni de tuiles). */
++int dav1d_av1gpu_set_pass1_cb(Dav1dContext *const c,
++                              void (*cb)(void *cookie, Dav1dFrameContext *f),
++                              void *const cookie, const int cpu_pass2)
++{
++    if (c->n_fc != 1 || c->n_tc != 1) return DAV1D_ERR(EINVAL);
++    c->av1gpu_pass1_cb = cb;
++    c->av1gpu_cookie = cookie;
++    c->av1gpu_cpu_pass2 = cpu_pass2;
++    return 0;
++}
