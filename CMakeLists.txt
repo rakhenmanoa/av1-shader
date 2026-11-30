@@ -24,6 +24,22 @@ foreach(s ${SHADERS})
     COMMENT "Compilation du shader ${s}.comp")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
+# Variantes du banc de vitesse msac : CDF en mémoire globale (g) / partagée (s)
+foreach(v g s)
+  if(v STREQUAL "s")
+    set(def -DCDF_SHARED=1)
+  else()
+    set(def -DCDF_SHARED=0)
+  endif()
+  set(out ${CMAKE_BINARY_DIR}/bench_msac_${v}_spv.h)
+  add_custom_command(
+    OUTPUT ${out}
+    COMMAND ${GLSLANG} -V --target-env vulkan1.1 ${def} --vn bench_msac_${v}_spv
+            -o ${out} ${CMAKE_SOURCE_DIR}/shaders/bench_msac.comp
+    DEPENDS ${CMAKE_SOURCE_DIR}/shaders/bench_msac.comp ${CMAKE_SOURCE_DIR}/shaders/msac.glsl
+    COMMENT "Compilation du shader bench_msac (${v})")
+  list(APPEND SPV_HEADERS ${out})
+endforeach()
 add_custom_target(shaders DEPENDS ${SPV_HEADERS})
 
 # --- Bibliothèque ------------------------------------------------------------
@@ -56,6 +72,9 @@ if(DAV1D_LIB)
 
   add_executable(test_msac tests/test_msac.c)
   target_link_libraries(test_msac av1gpu ${DAV1D_LIB} Threads::Threads m)
+
+  add_executable(bench_msac tests/bench_msac.c)
+  target_link_libraries(bench_msac av1gpu ${DAV1D_LIB} Threads::Threads m)
 
   enable_testing()
   add_test(NAME itx COMMAND test_itx)

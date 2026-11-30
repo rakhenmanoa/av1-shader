@@ -71,6 +71,7 @@ ninja -C build
 | `test_itx`   | transformées inverses : 549 366 blocs, 8 et 10 bits             |
 | `test_msac`  | décodeur arithmétique : ~4,7 millions de symboles + état des CDF |
 | `test_parse` | en-têtes de séquence et de trame, image par image, contre libdav1d |
+| `bench_msac` | vitesse du décodeur arithmétique : GPU (mémoire globale / partagée) contre CPU |
 
 Chaque test affiche `RÉSULTAT : bit-exact` (ou `tous les en-têtes identiques`)
 quand tout correspond.

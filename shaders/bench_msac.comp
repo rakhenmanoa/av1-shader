@@ -1,0 +1,87 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/*
+ * Banc de vitesse du décodeur arithmétique.
+ * Un workgroup = un flux (comme une tuile) ; seule l'invocation 0 décode,
+ * les autres aident à charger/ranger les CDF en mémoire partagée.
+ *
+ * Compilé deux fois :
+ *   CDF_SHARED=0 : CDF lues/écrites en mémoire globale du GPU
+ *   CDF_SHARED=1 : CDF copiées en mémoire partagée au début, rangées à la fin
+ */
+#ifndef CDF_SHARED
+#define CDF_SHARED 0
+#endif
+
+#define NSLOTS 256
+#define NCDF (NSLOTS * 16)   // 4096 valeurs, 16 Ko : ordre de grandeur d'un contexte AV1
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Data { uint data[]; };
+layout(std430, set = 0, binding = 1)          buffer Cdfs { uint cdfs[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Out { uint outv[]; };
+
+layout(push_constant) uniform PC {
+    uint nops;       // symboles à décoder par flux
+    uint data_len;   // octets par flux
+} pc;
+
+#if CDF_SHARED
+shared uint cdf_s[NCDF];
+#define MSAC_CDF cdf_s
+#else
+#define MSAC_CDF cdfs
+#endif
+#define MSAC_DATA data
+#include "msac.glsl"
+
+uint rng_state;
+uint rnd()
+{
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 17;
+    rng_state ^= rng_state << 5;
+    return rng_state;
+}
+
+void main()
+{
+    uint sid = gl_WorkGroupID.x;
+    uint lid = gl_LocalInvocationID.x;
+    uint gbase = sid * NCDF;
+
+#if CDF_SHARED
+    for (uint i = lid; i < NCDF; i += 64u) cdf_s[i] = cdfs[gbase + i];
+    barrier();
+    uint base = 0u;
+#else
+    uint base = gbase;
+#endif
+
+    if (lid == 0u) {
+        rng_state = 0x9E3779B9u ^ (sid * 0x85EBCA6Bu) | 1u;
+        Msac s;
+        msac_init(s, sid * ((pc.data_len + 3u) & ~3u), pc.data_len, false);
+        uint acc = 0u;
+        for (uint i = 0u; i < pc.nops; i++) {
+            uint r = rnd();
+            uint type = r & 3u;
+            uint slot = (r >> 2) % uint(NSLOTS);
+            uint n = slot % 15u + 1u;
+            uint cdf = base + slot * 16u;
+            uint v;
+            if (type <= 1u)      v = msac_decode_symbol_adapt(s, cdf, n);
+            else if (type == 2u) v = n == 1u ? msac_decode_bool_adapt(s, cdf)
+                                             : msac_decode_symbol_adapt(s, cdf, n);
+            else                 v = msac_decode_bool_equi(s);
+            acc = acc * 31u + v;
+        }
+        outv[sid] = acc;
+    }
+
+#if CDF_SHARED
+    barrier();
+    for (uint i = lid; i < NCDF; i += 64u) cdfs[gbase + i] = cdf_s[i];
+#endif
+}
