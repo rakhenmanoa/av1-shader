@@ -274,6 +274,8 @@ int main(int argc, char **argv)
     for (int i = first; i < argc; i++) bad += run(&c, argv[i]);
     {
         const double wall = tnow() - T_wall0, n = c.compared ? c.compared : 1;
+        { const double *q = av1p1_timers();
+          printf("Dans le pont (ms/trame) : statistiques %.1f, parcours %.1f, filtres %.1f, build_jobs %.1f, mise à zéro coefs %.1f\n", q[0] / n, q[1] / n, q[2] / n, q[3] / n, q[4] / n); }
         printf("Temps par trame (ms) : total %.1f | dav1d (passes 1+2 CPU, hors rappel) %.1f | rappel %.1f dont reconstruction GPU %.1f (planif %.1f, GPU %.1f), affichage %.1f, comparaison %.1f\n",
                wall / n, (wall - T_cb) / n, T_cb / n, T_rec / n, c.plan_us / 1e3 / n, c.gpu_us / 1e3 / n, T_disp / n, T_cmp / n);
     }

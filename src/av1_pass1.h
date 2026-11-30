@@ -156,6 +156,8 @@ enum {
 
 /* Active le mode « 1re passe seulement » sur un décodeur ouvert avec
  * n_threads = 1 et max_frame_delay = 1. */
+/* temps cumulés (ms) : statistiques, parcours, filtres, build_jobs, remise à zéro des coefficients */
+const double *av1p1_timers(void);
 int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags);
 
 /* Dimensions d'une taille de transformée, en pixels */

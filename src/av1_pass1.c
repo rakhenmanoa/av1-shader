@@ -1014,8 +1014,14 @@ static void zero_coefs(Dav1dFrameContext *f)
     }
 }
 
+#include <time.h>
+static double p1_t[5];      /* statistiques, parcours, filtres, build_jobs, remise à zéro (ms) */
+static double p1_now(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return s.tv_sec * 1e3 + s.tv_nsec / 1e6; }
+const double *av1p1_timers(void) { return p1_t; }
+
 static void on_pass1(void *cookie, Dav1dFrameContext *f)
 {
+    double tm0 = p1_now(), tm1;
     Bridge *br = cookie;
     g_br = br;
     br->fr = (Av1P1Frame){
@@ -1042,6 +1048,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
         br->fr.n_coef += n;
     }
 
+    tm1 = p1_now(); p1_t[0] += tm1 - tm0; tm0 = tm1;
     /* Parcours avec enregistreurs */
     setup_dsp(br, f->dsp, hbd);
     br->saved_dsp = f->dsp;
@@ -1062,6 +1069,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     dav1d_av1gpu_edge_hook = edge_hook;
     dav1d_av1gpu_walk(f);
     dav1d_av1gpu_edge_hook = NULL;
+    tm1 = p1_now(); p1_t[1] += tm1 - tm0; tm0 = tm1;
     br->lfe_n = 0;
     if ((br->flags & AV1P1_DEBLOCK) && (f->frame_hdr->loopfilter.level_y[0] || f->frame_hdr->loopfilter.level_y[1])) {
         for (int sby = 0; sby < f->sbh; sby++) {
@@ -1085,7 +1093,9 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr.n_lf = (int)(br->lfe_n / 4);
     br->fr.lf = br->lfe;
     f->dsp = br->saved_dsp;
+    tm1 = p1_now(); p1_t[2] += tm1 - tm0; tm0 = tm1;
     build_jobs(br, f);
+    tm1 = p1_now(); p1_t[3] += tm1 - tm0;
     br->fr.n_ops = (int)br->n_ops;
     br->fr.ops = br->ops;
     br->fr.op_pool = br->opool;
@@ -1113,8 +1123,11 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     /* La 1re passe n'écrit que les coefficients non nuls et suppose le tampon
      * à zéro ; c'est d'habitude la 2e passe de dav1d qui le remet à zéro.
      * Sans elle, on le fait ici, une fois les données consommées. */
-    if (!(br->flags & AV1P1_CPU_PASS2))
+    if (!(br->flags & AV1P1_CPU_PASS2)) {
+        const double tz = p1_now();
         zero_coefs(f);
+        p1_t[4] += p1_now() - tz;
+    }
 }
 
 static void on_post(void *cookie, Dav1dFrameContext *f)
