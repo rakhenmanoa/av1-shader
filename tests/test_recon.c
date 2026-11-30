@@ -29,6 +29,9 @@ static int want_win, win_quit;
 static long win_t0;
 #endif
 static int nocmp;
+#include <time.h>
+static double T_wall0, T_cb, T_rec, T_disp, T_cmp;
+static double tnow(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return s.tv_sec * 1e3 + s.tv_nsec / 1e6; }
 static FILE *y4m_out;      /* -o : écrit les trames du GPU en .y4m */
 static long y4m_max = -1, y4m_n;
 static int nodb;   /* -nodb : reconstruction seule, sans déblocage */
@@ -47,6 +50,7 @@ typedef struct Ctx {
 static void on_frame(void *opaque, const Av1P1Frame *fr)
 {
     Ctx *c = opaque;
+    const double t_cb0 = tnow();
     c->frames++;
     c->pair_err = fr->n_pair_err;
     av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
@@ -63,7 +67,10 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
         fprintf(stderr, "  trame %ld : ops intra %d cflp %d cfla %d pal %d resid %d ; capture : %d prédictions, %d jobs\n",
                 c->frames - 1, k[0], k[1], k[2], k[3], k[4], fr->n_ipred, fr->n_jobs);
     }
+    const double t_r0 = tnow();
     if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
+    T_rec += tnow() - t_r0;
+    const double t_d0 = tnow();
     const Av1ReconStats *st = av1_recon_stats(c->rec);
 #ifdef AV1GPU_SDL
     if (want_win && !win_quit) {
@@ -119,6 +126,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     }
 nowin:;
 #endif
+    T_disp += tnow() - t_d0;
     if (y4m_out && (y4m_max < 0 || y4m_n < y4m_max)) {
         const int lay = fr->seq->layout, hb = fr->seq->hbd;
         const int sh = lay != DAV1D_PIXEL_LAYOUT_I444, sv = lay == DAV1D_PIXEL_LAYOUT_I420;
@@ -151,7 +159,8 @@ nowin:;
     c->plan_us += st->plan_us;
     if (st->max_width > c->max_width) c->max_width = st->max_width;
 
-    if (nocmp) return;
+    if (nocmp) { T_cb += tnow() - t_cb0; return; }
+    const double t_c0 = tnow();
     const int layout = fr->seq->layout;
     const int ssh = layout != DAV1D_PIXEL_LAYOUT_I444, ssv = layout == DAV1D_PIXEL_LAYOUT_I420;
     const int np = layout == DAV1D_PIXEL_LAYOUT_I400 ? 1 : 3;
@@ -183,6 +192,8 @@ nowin:;
     }
     if (bad) c->bad_frames++;
     c->bad_pix += bad;
+    T_cmp += tnow() - t_c0;
+    T_cb += tnow() - t_cb0;
 }
 
 static int run(Ctx *c, const char *path)
@@ -254,7 +265,13 @@ int main(int argc, char **argv)
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
     int bad = 0;
+    T_wall0 = tnow();
     for (int i = first; i < argc; i++) bad += run(&c, argv[i]);
+    {
+        const double wall = tnow() - T_wall0, n = c.compared ? c.compared : 1;
+        printf("Temps par trame (ms) : total %.1f | dav1d (passes 1+2 CPU, hors rappel) %.1f | rappel %.1f dont reconstruction GPU %.1f (planif %.1f, GPU %.1f), affichage %.1f, comparaison %.1f\n",
+               wall / n, (wall - T_cb) / n, T_cb / n, T_rec / n, c.plan_us / 1e3 / n, c.gpu_us / 1e3 / n, T_disp / n, T_cmp / n);
+    }
     printf("Total : %ld trames reconstruites par le GPU, %ld opérations, %.1f vagues en moyenne "
            "(plus large : %d opérations)\n", c.compared, c.ops,
            c.compared ? (double)c.levels / c.compared : 0.0, c.max_width);
