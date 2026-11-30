@@ -57,6 +57,8 @@ typedef struct Bridge {
 
     /* trame courante, au format av1gpu */
     Av1P1Frame fr;
+    int32_t *lfe;
+    size_t lfe_n, lfe_cap;
     Av1TxJob *jobs;
     size_t jobs_cap;
     int32_t *coefs;
@@ -386,6 +388,52 @@ static void walk_warp8x8(void *dst, ptrdiff_t ds, const void *src, ptrdiff_t ss,
     o->aux0 = d.cw; o->aux1 = d.ch;
     for (int i = 0; i < 4; i++) o->e[i] = abcd[i];
 }
+
+/* ---- déblocage : chaque appel de dav1d devient une liste d'arêtes de 4 pixels ---- */
+
+static void lf_edge(int x, int y, int pl, int dir, int wd, int L, const Av1FilterLUT *lut)
+{
+    Bridge *br = g_br;
+    if (br->lfe_n + 4 > br->lfe_cap) {
+        br->lfe_cap = br->lfe_cap ? br->lfe_cap * 2 : 1 << 16;
+        br->lfe = realloc(br->lfe, br->lfe_cap * sizeof(int32_t));
+    }
+    int32_t *e = &br->lfe[br->lfe_n];
+    br->lfe_n += 4;
+    e[0] = x; e[1] = y; e[2] = dir | (wd << 1) | (pl << 8);
+    e[3] = lut->e[L] | (lut->i[L] << 8) | ((L >> 4) << 16);
+}
+
+/* dir 0 : arêtes verticales (appel « h » de dav1d, une colonne, parcours des lignes)
+ * dir 1 : arêtes horizontales (appel « v », une ligne, parcours des colonnes) */
+static void lf_rec(int dir, int uv, void *dst, const uint32_t *vmask, const uint8_t (*l)[2],
+                   ptrdiff_t b4s, const Av1FilterLUT *lut)
+{
+    Bridge *br = g_br;
+    int pl, x0, y0;
+    if (!locate(br->cur_f, dst, &pl, &x0, &y0)) { unsup(UK_OTHER); return; }
+    const unsigned vm = vmask[0] | vmask[1] | (uv ? 0 : vmask[2]);
+    int k = 0;
+    for (unsigned b = 1; vm & ~(b - 1); b <<= 1, k++) {
+        const uint8_t *lp = dir == 0 ? l[k * b4s] : l[k];
+        if (!(vm & b)) continue;
+        const int L = lp[0] ? lp[0] : (dir == 0 ? l[k * b4s - 1][0] : l[k - b4s][0]);
+        if (!L) continue;
+        const int idx = uv ? !!(vmask[1] & b) : ((vmask[2] & b) ? 2 : !!(vmask[1] & b));
+        const int wd = uv ? 4 + 2 * idx : 4 << idx;
+        if (dir == 0) lf_edge(x0, y0 + 4 * k, pl, 0, wd, L, lut);
+        else          lf_edge(x0 + 4 * k, y0, pl, 1, wd, L, lut);
+    }
+}
+
+#define LF_FN(name, dir, uv) \
+    static void name(void *dst, ptrdiff_t st, const uint32_t *m, const uint8_t (*l)[2], \
+                     ptrdiff_t b4s, const Av1FilterLUT *lut, int n, int bd) \
+    { (void)st; (void)n; (void)bd; lf_rec(dir, uv, dst, m, l, b4s, lut); }
+LF_FN(walk_lf_hy, 0, 0)
+LF_FN(walk_lf_vy, 1, 0)
+LF_FN(walk_lf_huv, 0, 1)
+LF_FN(walk_lf_vuv, 1, 1)
 
 /* ---- prédiction composée : sources « prep » puis combinaison ---------------- */
 
@@ -801,10 +849,15 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
     SETFN(w->mc.warp8x8, walk_warp8x8);
     SETFN(w->mc.warp8x8t, walk_unsup_warp);
     SETFN(w->mc.emu_edge, walk_emu);
+    SETFN(w->lf.loop_filter_sb[0][0], walk_lf_hy);
+    SETFN(w->lf.loop_filter_sb[0][1], walk_lf_vy);
+    SETFN(w->lf.loop_filter_sb[1][0], walk_lf_huv);
+    SETFN(w->lf.loop_filter_sb[1][1], walk_lf_vuv);
 
     /* référence sans filtres : la 2e passe de dav1d ne filtre rien */
     if (br->flags & AV1P1_NO_FILTERS) {
-        for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) NOOP_ONE(cd->lf.loop_filter_sb[i][j]);
+        if (!(br->flags & AV1P1_DEBLOCK))
+            for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) NOOP_ONE(cd->lf.loop_filter_sb[i][j]);
         NOOP_ARRAY(cd->cdef.fb);
         NOOP_ARRAY(cd->lr.wiener);
         NOOP_ARRAY(cd->lr.sgr);
@@ -909,6 +962,15 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     dav1d_av1gpu_edge_hook = edge_hook;
     dav1d_av1gpu_walk(f);
     dav1d_av1gpu_edge_hook = NULL;
+    br->lfe_n = 0;
+    if ((br->flags & AV1P1_DEBLOCK) && (f->frame_hdr->loopfilter.level_y[0] || f->frame_hdr->loopfilter.level_y[1])) {
+        for (int sby = 0; sby < f->sbh; sby++) {
+            f->bd_fn.filter_sbrow_deblock_cols(f, sby);
+            f->bd_fn.filter_sbrow_deblock_rows(f, sby);
+        }
+    }
+    br->fr.n_lf = (int)(br->lfe_n / 4);
+    br->fr.lf = br->lfe;
     f->dsp = br->saved_dsp;
     build_jobs(br, f);
     br->fr.n_ops = (int)br->n_ops;

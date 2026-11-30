@@ -19,6 +19,8 @@
 #include "ivf.h"
 #include "vk.h"
 
+static int nodb;   /* -nodb : reconstruction seule, sans déblocage */
+
 typedef struct Ctx {
     VkCtx vk;
     Av1Recon *rec;
@@ -100,7 +102,7 @@ static int run(Ctx *c, const char *path)
     s.max_frame_delay = 1;
     s.logger.callback = NULL;
     Dav1dContext *d;
-    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, AV1P1_CAPTURE | AV1P1_NO_FILTERS)) {
+    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, AV1P1_CAPTURE | AV1P1_NO_FILTERS | (nodb ? 0 : AV1P1_DEBLOCK))) {
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
         return 1;
     }
@@ -134,7 +136,12 @@ int main(int argc, char **argv)
 {
     Ctx c = { 0 };
     int first = 1;
-    if (argc > 1 && !strcmp(argv[1], "-v")) { c.verbose = 1; first = 2; }
+    while (first < argc && argv[first][0] == '-') {
+        if (!strcmp(argv[first], "-v")) c.verbose = 1;
+        else if (!strcmp(argv[first], "-nodb")) nodb = 1;
+        else break;
+        first++;
+    }
     if (argc <= first) { fprintf(stderr, "usage : %s [-v] video.ivf [...]\n", argv[0]); return 1; }
     if (vk_init(&c.vk, 1)) return 1;
     c.rec = av1_recon_create(&c.vk);

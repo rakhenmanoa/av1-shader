@@ -136,7 +136,8 @@ Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
 | 3c    | Parcours des blocs (enregistreurs) -> jobs GPU, transformées sur vraies vidéos | ✅ bit-exact |
 | 4a    | Fonctions de prédiction intra en GLSL (tous les modes, CFL, palette), vérifiées sur les entrées capturées | ✅ bit-exact |
 | 4b    | Bords construits par le GPU + reconstruction par vagues -> images clés complètes (hors IntraBC) | ✅ bit-exact |
-| 5     | Deblocking + CDEF + loop restoration → **1re image clé décodée** | à faire |
+| 5a    | Déblocage (arêtes enregistrées par le pont, 2 passes GPU) | ✅ bit-exact |
+| 5b    | CDEF + loop restoration → **1re image clé décodée** | à faire |
 | 6a    | Inter : compensation de mouvement simple (8-tap, bilinéaire), bords écrêtés | ✅ bit-exact |
 | 6b    | Inter : prédiction composée (moyenne, pondérée, masques wedge/segmentation) | ✅ |
 | 6c    | Inter : warp 8x8 (put) ✅ ; reste warp prep (composé), inter-intra, OBMC, mise à l'échelle, IntraBC | en cours |

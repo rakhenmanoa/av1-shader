@@ -120,6 +120,8 @@ typedef struct Av1P1Frame {
     size_t n_op_pool;
     size_t n_ac;              /* taille du tampon AC (entiers) */
     size_t n_mask;            /* taille du tampon de masques de la prédiction composée (entiers) */
+    int n_lf;                 /* arêtes de déblocage : 4 entiers chacune (x, y, dir|wd<<1|plan<<8, E|I<<8|H<<16) */
+    const int32_t *lf;
     long unsup_kind[8];       /* par cause : 0 autre, 1 blend (inter-intra), 2 OBMC, 3 warp, 4 échelle, 5 intra dans un tampon */
     long n_unsup;             /* appels de fonctions inter non gérées (trame inutilisable si > 0) */
     int n_refs;
@@ -140,6 +142,7 @@ typedef void (*Av1P1Callback)(void *opaque, const Av1P1Frame *frame);
 enum {
     AV1P1_CPU_PASS2 = 1,  /* dav1d refait la 2e passe sur le CPU (vérification) */
     AV1P1_CAPTURE   = 2,  /* + capture prédictions / résultats de ses transformées */
+    AV1P1_DEBLOCK    = 8, /* enregistre les arêtes du déblocage ; avec NO_FILTERS, la référence garde le déblocage seul */
     AV1P1_NO_FILTERS = 4, /* avec CAPTURE : la 2e passe de dav1d n'applique aucun filtre,
                              l'image obtenue est la reconstruction pure (référence) */
 };
