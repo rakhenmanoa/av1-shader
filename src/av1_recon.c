@@ -170,7 +170,6 @@ static int op_class(int kind)
 int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
 {
     VkCtx *vk = r->vk;
-    free_bufs(r);
     memset(&r->st, 0, sizeof(r->st));
     const double t0 = now_us();
 
@@ -309,21 +308,27 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             (r->slot[k].valid == r->slot[cur_slot].valid && r->slot[k].stamp < r->slot[cur_slot].stamp))
             cur_slot = k;
 
-    if (vk_buf_create(vk, &r->bmask, (fr->n_mask ? fr->n_mask : 1) * 4) ||
-        vk_buf_create(vk, &r->blf, (size_t)(fr->n_lf ? fr->n_lf : 1) * 16) ||
-        vk_buf_create(vk, &r->bcdef, (size_t)(fr->n_cdef ? fr->n_cdef : 1) * 32) ||
-        vk_buf_create(vk, &r->bpix2, fr->n_cdef ? total * 4 : 4) ||
-        vk_buf_create(vk, &r->blr, (size_t)(fr->n_lr ? fr->n_lr : 1) * 64) ||
-        vk_buf_create(vk, &r->bpix3, fr->n_lr ? total * 4 : 4) ||
-        vk_buf_create(vk, &r->bops, (size_t)(n ? n : 1) * sizeof(Av1Op)) ||
-        vk_buf_create(vk, &r->bpool, pool_need * 4) ||
-        vk_buf_create(vk, &r->bpix, total * 4) ||
-        vk_buf_create(vk, &r->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
-        vk_buf_create(vk, &r->bcoef, (fr->n_coefs ? fr->n_coefs : 1) * 4)) {
+    if (vk_buf_reserve(vk, &r->bmask, (fr->n_mask ? fr->n_mask : 1) * 4) ||
+        vk_buf_reserve(vk, &r->blf, (size_t)(fr->n_lf ? fr->n_lf : 1) * 16) ||
+        vk_buf_reserve(vk, &r->bcdef, (size_t)(fr->n_cdef ? fr->n_cdef : 1) * 32) ||
+        vk_buf_reserve(vk, &r->bpix2, fr->n_cdef ? total * 4 : 4) ||
+        vk_buf_reserve(vk, &r->blr, (size_t)(fr->n_lr ? fr->n_lr : 1) * 64) ||
+        vk_buf_reserve(vk, &r->bpix3, fr->n_lr ? total * 4 : 4) ||
+        vk_buf_reserve(vk, &r->bops, (size_t)(n ? n : 1) * sizeof(Av1Op)) ||
+        vk_buf_reserve(vk, &r->bpool, pool_need * 4) ||
+        vk_buf_reserve(vk, &r->bpix, total * 4) ||
+        vk_buf_reserve(vk, &r->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
+        vk_buf_reserve(vk, &r->bcoef, (fr->n_coefs ? fr->n_coefs : 1) * 4)) {
         free(level); free(start); free(fill);
         return -1;
     }
     r->have_bufs = 1;
+    {   /* seul le tampon de la trame finale est relu ; les autres restent en VRAM */
+        VkBuf *down_never[] = { &r->bops, &r->bpool, &r->bac, &r->bcoef, &r->bmask, &r->blf, &r->bcdef, &r->blr };
+        for (size_t k = 0; k < sizeof down_never / sizeof *down_never; k++) down_never[k]->no_down = 1;
+        r->bpix.no_up = 0; r->bpix2.no_up = 1; r->bpix3.no_up = 1;
+        r->bpix.no_down = r->bpix2.no_down = r->bpix3.no_down = 1;
+    }
     Av1Op *sorted = r->bops.map;
     for (int i = 0; i < n; i++) {
         Av1Op *d = &sorted[fill[NCLS * level[i] + op_class(ops[i].kind)]++];
@@ -337,11 +342,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         }
     }
     if (n_up) {
-        if (vk_buf_create(vk, &r->bup, (VkDeviceSize)n_up * refsz * 4)) {
+        if (vk_buf_reserve(vk, &r->bup, (VkDeviceSize)n_up * refsz * 4)) {
             free(level); free(start); free(fill);
             return -1;
         }
         r->have_bup = 1;
+        r->bup.no_down = 1;
         uint32_t *rp = r->bup.map;
         const int bps = fr->seq->hbd ? 2 : 1;
         for (int u = 0; u < n_up; u++) {
@@ -388,6 +394,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     if (fr->n_cdef) memcpy(r->bcdef.map, fr->cdef, (size_t)fr->n_cdef * 32);
     VkBuf *cbuf = fr->n_cdef ? &r->bpix2 : &r->bpix;
     r->bfin = fr->n_lr ? &r->bpix3 : cbuf;
+    r->bfin->no_down = 0;
     if (fr->n_lr) memcpy(r->blr.map, fr->lr, (size_t)fr->n_lr * 64);
     VkBuf *blrb[4] = { &r->blr, cbuf, &r->bpix, &r->bpix3 };
     vk_pipe_bind(vk, &r->lr, blrb);

@@ -180,6 +180,7 @@ int vk_buf_create(VkCtx *ctx, VkBuf *b, VkDeviceSize size)
     memset(b, 0, sizeof(*b));
     if (size == 0) size = 4;
     b->size = size;
+    b->cap = size;
     const VkBufferUsageFlags xfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (ctx->use_staging) {
         if (alloc_buffer(ctx, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | xfer, 0, &b->buf, &b->mem) ||
@@ -191,6 +192,19 @@ int vk_buf_create(VkCtx *ctx, VkBuf *b, VkDeviceSize size)
             return -1;
         VKCHECK(vkMapMemory(ctx->dev, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map));
     }
+    return 0;
+}
+
+int vk_buf_reserve(VkCtx *ctx, VkBuf *b, VkDeviceSize size)
+{
+    if (size == 0) size = 4;
+    if (b->buf && b->cap >= size) { b->size = size; return 0; }
+    const int persist = b->persist;
+    VkDeviceSize want = size + size / 4;     /* marge pour éviter de réallouer à chaque variation */
+    vk_buf_destroy(ctx, b);
+    if (vk_buf_create(ctx, b, want)) return -1;
+    b->size = size;
+    b->persist = persist;
     return 0;
 }
 
@@ -315,11 +329,16 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         }
 
     /* GPU dédié : transit -> VRAM avant le calcul */
+    size_t nup = 0, ndn = 0;
     for (size_t k = 0; k < nu; k++) {
-        VkBufferCopy rg = { 0, 0, uniq[k]->size };
-        vkCmdCopyBuffer(cb, uniq[k]->stg, uniq[k]->buf, 1, &rg);
+        if (!uniq[k]->no_up) {
+            VkBufferCopy rg = { 0, 0, uniq[k]->size };
+            vkCmdCopyBuffer(cb, uniq[k]->stg, uniq[k]->buf, 1, &rg);
+            nup++;
+        }
+        ndn += !uniq[k]->no_down;
     }
-    if (nu) {
+    if (nup) {
         VkMemoryBarrier up = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -356,7 +375,7 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
     }
     if (ctx->tsq)
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx->tsq, 1);
-    if (nu) {
+    if (ndn) {
         /* VRAM -> transit après le calcul, pour que le CPU lise les résultats */
         VkMemoryBarrier down = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -365,6 +384,7 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 1, &down, 0, NULL, 0, NULL);
         for (size_t k = 0; k < nu; k++) {
+            if (uniq[k]->no_down) continue;
             VkBufferCopy rg = { 0, 0, uniq[k]->size };
             vkCmdCopyBuffer(cb, uniq[k]->buf, uniq[k]->stg, 1, &rg);
         }

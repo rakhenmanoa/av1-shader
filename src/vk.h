@@ -31,6 +31,8 @@ typedef struct VkBuf {
     VkBuffer stg;          /* tampon de transit (GPU dédié seulement) */
     VkDeviceMemory stg_mem;
     int persist;           /* reste en VRAM : ni envoyé avant ni relu après chaque séquence */
+    int no_up, no_down;    /* pas d'envoi avant / pas de relecture après (si le CPU n'écrit pas / ne lit pas) */
+    VkDeviceSize cap;      /* capacité allouée (>= size) */
 } VkBuf;
 
 typedef struct VkPipe {
@@ -48,6 +50,9 @@ int  vk_init(VkCtx *ctx, int verbose);
 void vk_destroy(VkCtx *ctx);
 
 int  vk_buf_create(VkCtx *ctx, VkBuf *b, VkDeviceSize size);
+/* Comme vk_buf_create, mais réutilise l'allocation existante si elle suffit
+ * (size devient la taille logique ; le contenu précédent est conservé). */
+int  vk_buf_reserve(VkCtx *ctx, VkBuf *b, VkDeviceSize size);
 void vk_buf_destroy(VkCtx *ctx, VkBuf *b);
 
 int  vk_pipe_create(VkCtx *ctx, VkPipe *p, const uint32_t *spirv, size_t spirv_bytes,
