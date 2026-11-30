@@ -28,7 +28,9 @@ static SDL_Texture *tex;
 static int want_win, win_quit;
 static long win_t0;
 #endif
-static int nogpu;
+static int nogpu, fast;
+static int want_win_any(void);
+static double frame_ms;   /* durée d'une image d'après l'IVF (0 = inconnue) */
 static int nocmp, play, nthreads = 1, fdelay = 0;
 static double T_idle, T_last_end;
 #include <time.h>
@@ -87,6 +89,13 @@ static void present(Ctx *c, int lay_, int hb_, int fw, int fh)
         free(yuv);
         SDL_RenderClear(ren);
         SDL_RenderCopy(ren, tex, NULL, NULL);
+        if (!fast && frame_ms > 0) {          /* cadence de la vidéo */
+            static double t_next;
+            const double now = tnow();
+            if (t_next == 0 || now - t_next > 250) t_next = now;   /* départ ou gros retard : on repart */
+            if (t_next > now) SDL_Delay((Uint32)(t_next - now));
+            t_next += frame_ms;
+        }
         SDL_RenderPresent(ren);
         {
             static int nf; static Uint32 tl;
@@ -144,6 +153,102 @@ static void flush_pending(Ctx *c)
     c->gpu_us += av1_recon_sync(c->rec);
     T_rec += tnow() - t0;
     present(c, pend.lay, pend.hb, pend.w, pend.h);
+}
+
+/* ---- mode lecture à deux fils : dav1d (+ pont) d'un côté, reconstruction GPU et
+ * affichage de l'autre. Le rappel copie les données de la trame dans une file. */
+#include <pthread.h>
+typedef struct QItem {
+    int end;
+    Av1P1Frame fr;
+    Dav1dSequenceHeader seq;
+    Dav1dFrameHeader hdr;
+    void *b[6];
+    size_t cap[6];
+} QItem;
+#define NQ 3
+static QItem qitems[NQ];
+static int q_head, q_count, q_on;
+static pthread_mutex_t q_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t q_thr;
+static double T_copy;
+
+static const void *qdup(QItem *it, int k, const void *src, size_t bytes)
+{
+    if (!src || !bytes) return src;
+    if (it->cap[k] < bytes) {
+        free(it->b[k]);
+        it->cap[k] = bytes + bytes / 4;
+        it->b[k] = malloc(it->cap[k]);
+        if (!it->b[k]) { fprintf(stderr, "mémoire insuffisante\n"); exit(1); }
+    }
+    memcpy(it->b[k], src, bytes);
+    return it->b[k];
+}
+
+static QItem *q_reserve(void)
+{
+    pthread_mutex_lock(&q_mtx);
+    while (q_count == NQ) pthread_cond_wait(&q_cv, &q_mtx);
+    QItem *it = &qitems[(q_head + q_count) % NQ];
+    pthread_mutex_unlock(&q_mtx);
+    return it;
+}
+
+static void q_push(void)
+{
+    pthread_mutex_lock(&q_mtx);
+    q_count++;
+    pthread_cond_broadcast(&q_cv);
+    pthread_mutex_unlock(&q_mtx);
+}
+
+static void on_frame_q(void *opaque, const Av1P1Frame *fr)
+{
+    const double t0 = tnow();
+    QItem *it = q_reserve();
+    it->end = 0;
+    it->fr = *fr;
+    it->seq = *fr->seq;
+    it->hdr = *fr->hdr;
+    it->fr.seq = &it->seq;
+    it->fr.hdr = &it->hdr;
+    it->fr.ops = qdup(it, 0, fr->ops, (size_t)fr->n_ops * sizeof(Av1Op));
+    it->fr.op_pool = qdup(it, 1, fr->op_pool, fr->n_op_pool * 4);
+    it->fr.coefs = qdup(it, 2, fr->coefs, fr->n_coefs * 4);
+    it->fr.lr = qdup(it, 3, fr->lr, (size_t)fr->n_lr * 64);
+    it->fr.cdef = qdup(it, 4, fr->cdef, (size_t)fr->n_cdef * 32);
+    it->fr.lf = qdup(it, 5, fr->lf, (size_t)fr->n_lf * 16);
+    it->fr.jobs = NULL; it->fr.internal = NULL;
+    T_copy += tnow() - t0;
+    q_push();
+}
+
+static void on_frame(void *opaque, const Av1P1Frame *fr);
+static void flush_pending(Ctx *c);
+
+static void *q_consumer(void *arg)
+{
+    Ctx *c = arg;
+    for (;;) {
+        pthread_mutex_lock(&q_mtx);
+        while (!q_count) pthread_cond_wait(&q_cv, &q_mtx);
+        QItem *it = &qitems[q_head];
+        pthread_mutex_unlock(&q_mtx);
+        if (it->end) {
+            flush_pending(c);
+        } else {
+            on_frame(c, &it->fr);
+        }
+        const int end = it->end;
+        pthread_mutex_lock(&q_mtx);
+        q_head = (q_head + 1) % NQ;
+        q_count--;
+        pthread_cond_broadcast(&q_cv);
+        pthread_mutex_unlock(&q_mtx);
+        if (end) return NULL;
+    }
 }
 
 static void on_frame(void *opaque, const Av1P1Frame *fr)
@@ -237,14 +342,24 @@ static int run(Ctx *c, const char *path)
     s.logger.callback = NULL;
     if (nthreads > 1) fprintf(stderr, "dav1d : %d fils, %d images en parallèle\n", nthreads, dav1d_get_frame_delay(&s));
     Dav1dContext *d;
-    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, (play ? 0 : AV1P1_CAPTURE | AV1P1_NO_FILTERS) | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF | AV1P1_LR))) {
+    if (dav1d_open(&d, &s) || av1p1_attach(d, q_on ? on_frame_q : on_frame, c, (play ? 0 : AV1P1_CAPTURE | AV1P1_NO_FILTERS) | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF | AV1P1_LR))) {
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
         return 1;
     }
     long f0 = c->frames, c0 = c->compared, s0 = c->skipped, b0 = c->bad_pix;
     uint8_t *buf = NULL;
+    if (q_on) pthread_create(&q_thr, NULL, q_consumer, c);
     size_t cap = 0, sz;
-    while ((sz = ivf_read_frame(&ivf, &buf, &cap, NULL)) > 0) {
+    uint64_t pts, pts0 = 0; long npk = 0;
+    frame_ms = 0;
+    while ((sz = ivf_read_frame(&ivf, &buf, &cap, &pts)) > 0) {
+        if (npk == 0) pts0 = pts;
+        else if (npk == 1 && pts > pts0 && ivf.rate) {
+            frame_ms = (double)(pts - pts0) * ivf.scale * 1000.0 / ivf.rate;
+            if (frame_ms < 2 || frame_ms > 1000) frame_ms = 0;
+            else if (want_win_any()) fprintf(stderr, "cadence : %.2f images/s\n", 1000.0 / frame_ms);
+        }
+        npk++;
         Dav1dData data;
         memcpy(dav1d_data_create(&data, sz), buf, sz);
         do {
@@ -257,6 +372,7 @@ static int run(Ctx *c, const char *path)
     Dav1dPicture pic = { 0 };
     while (dav1d_get_picture(d, &pic) == 0) dav1d_picture_unref(&pic);
     dav1d_close(&d);
+    if (q_on) { QItem *it = q_reserve(); it->end = 1; q_push(); pthread_join(q_thr, NULL); }
     flush_pending(c);
     free(buf);
     ivf_close(&ivf);
@@ -272,6 +388,15 @@ static int run(Ctx *c, const char *path)
     return bad != 0;
 }
 
+static int want_win_any(void)
+{
+#ifdef AV1GPU_SDL
+    return want_win;
+#else
+    return 0;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     Ctx c = { 0 };
@@ -282,6 +407,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[first], "-t") && first + 1 < argc) nthreads = atoi(argv[++first]);
         else if (!strcmp(argv[first], "-fd") && first + 1 < argc) fdelay = atoi(argv[++first]);
         else if (!strcmp(argv[first], "-nocmp")) nocmp = 1;
+        else if (!strcmp(argv[first], "-fast")) fast = 1;
         else if (!strcmp(argv[first], "-nogpu")) nogpu = play = nocmp = 1;
         else if (!strcmp(argv[first], "-play")) play = nocmp = 1;
         else if (!strcmp(argv[first], "-w")) {
@@ -300,20 +426,22 @@ int main(int argc, char **argv)
         else break;
         first++;
     }
-    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w] [-t threads [-fd images_en_vol] (avec -play)] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
+    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w [-fast]] [-t threads [-fd images_en_vol] (avec -play)] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
     if (vk_init(&c.vk, 1)) return 1;
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
     int bad = 0;
     async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
     av1_recon_set_async(c.rec, async_play);
+    q_on = async_play;
     T_wall0 = tnow();
     for (int i = first; i < argc; i++) bad += run(&c, argv[i]);
     {
         const double wall = tnow() - T_wall0, n = c.compared ? c.compared : 1;
         { const double *q = av1p1_timers();
           printf("Dans le pont (ms/trame) : statistiques %.1f, parcours %.1f, filtres %.1f, build_jobs %.1f, mise à zéro coefs %.1f\n", q[0] / n, q[1] / n, q[2] / n, q[3] / n, q[4] / n); }
-        printf("Consommateur : occupé %.1f ms/trame, en attente de dav1d %.1f ms/trame\n", T_cb / n, T_idle / n);
+        printf("Consommateur : occupé %.1f ms/trame, en attente de dav1d %.1f ms/trame%s\n", T_cb / n, T_idle / n, q_on ? " (fil séparé)" : "");
+        if (q_on) printf("Copie des données de trame (fil dav1d) : %.1f ms/trame\n", T_copy / n);
         printf("Temps par trame (ms) : total %.1f | dav1d (passes 1+2 CPU, hors rappel) %.1f | rappel %.1f dont reconstruction GPU %.1f (planif %.1f, GPU %.1f), affichage %.1f, comparaison %.1f\n",
                wall / n, (wall - T_cb) / n, T_cb / n, T_rec / n, c.plan_us / 1e3 / n, c.gpu_us / 1e3 / n, T_disp / n, T_cmp / n);
     }
