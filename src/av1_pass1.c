@@ -1036,7 +1036,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
 
     /* Statistiques : chaque tuile écrit ses blocs à partir de sa position de
      * départ, la différence avec la position finale donne ce qui a été lu. */
-    for (int i = 0; i < f->n_ts; i++) {
+    for (int i = 0; i < f->n_ts && !(br->flags & AV1P1_LIGHT); i++) {
         const Dav1dTileState *ts = &f->ts[i];
         const size_t off = f->frame_thread.tile_start_off[i];
         const int16_t *cbi0 = &f->frame_thread.cbi[off * mul[0] / 64];
@@ -1154,6 +1154,20 @@ static void on_post(void *cookie, Dav1dFrameContext *f)
     br->fr.ref_w4 = f->bw;
     br->fr.ref_h4 = f->bh;
     br->cb(br->opaque, &br->fr);
+}
+
+void av1p1_swap_buffers(Av1P1Bufs *b)
+{
+    Bridge *br = g_br;
+#define SW(k, PTR, CAPF) do { void *tp = (void *)br->PTR; size_t tc = br->CAPF; \
+        br->PTR = b->p[k]; br->CAPF = b->cap[k]; b->p[k] = tp; b->cap[k] = tc; } while (0)
+    SW(0, ops, cap_ops);
+    SW(1, opool, opool_cap);
+    SW(2, coefs, coefs_cap);
+    SW(3, lre, lre_cap);
+    SW(4, cdefe, cdefe_cap);
+    SW(5, lfe, lfe_cap);
+#undef SW
 }
 
 int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags)

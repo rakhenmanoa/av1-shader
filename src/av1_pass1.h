@@ -149,6 +149,7 @@ enum {
     AV1P1_CPU_PASS2 = 1,  /* dav1d refait la 2e passe sur le CPU (vérification) */
     AV1P1_CAPTURE   = 2,  /* + capture prédictions / résultats de ses transformées */
     AV1P1_LR         = 32, /* idem pour la restauration de boucle */
+    AV1P1_LIGHT      = 64, /* lecture : pas de statistiques (n_txb, n_coef, n_nonzero) */
     AV1P1_CDEF       = 16, /* idem pour le CDEF (avec NO_FILTERS la référence garde le CDEF) */
     AV1P1_DEBLOCK    = 8, /* enregistre les arêtes du déblocage ; avec NO_FILTERS, la référence garde le déblocage seul */
     AV1P1_NO_FILTERS = 4, /* avec CAPTURE : la 2e passe de dav1d n'applique aucun filtre,
@@ -159,6 +160,12 @@ enum {
  * n_threads = 1 et max_frame_delay = 1. */
 /* temps cumulés (ms) : statistiques, parcours, filtres, build_jobs, remise à zéro des coefficients */
 const double *av1p1_timers(void);
+/* Tampons d'une trame (ops, op_pool, coefs, lr, cdef, lf), capacités en éléments.
+ * Appelé dans le rappel : échange les tampons du pont avec ceux fournis. Les
+ * pointeurs de la trame restent valides et appartiennent alors à l'appelant ;
+ * le pont réutilisera les tampons reçus pour la trame suivante. */
+typedef struct Av1P1Bufs { void *p[6]; size_t cap[6]; } Av1P1Bufs;
+void av1p1_swap_buffers(Av1P1Bufs *b);
 int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags);
 
 /* Dimensions d'une taille de transformée, en pixels */
