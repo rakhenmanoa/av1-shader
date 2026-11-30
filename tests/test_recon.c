@@ -28,7 +28,7 @@ static SDL_Texture *tex;
 static int want_win, win_quit;
 static long win_t0;
 #endif
-static int nocmp, play;
+static int nocmp, play, nthreads = 1;
 #include <time.h>
 static double T_wall0, T_cb, T_rec, T_disp, T_cmp;
 static double tnow(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return s.tv_sec * 1e3 + s.tv_nsec / 1e6; }
@@ -202,9 +202,10 @@ static int run(Ctx *c, const char *path)
     if (ivf_open(&ivf, path)) { fprintf(stderr, "%s : impossible d'ouvrir\n", path); return 1; }
     Dav1dSettings s;
     dav1d_default_settings(&s);
-    s.n_threads = 1;
-    s.max_frame_delay = 1;
+    s.n_threads = nthreads;
+    s.max_frame_delay = nthreads > 1 ? 0 : 1;
     s.logger.callback = NULL;
+    if (nthreads > 1) fprintf(stderr, "dav1d : %d fils, %d images en parallèle\n", nthreads, dav1d_get_frame_delay(&s));
     Dav1dContext *d;
     if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, (play ? 0 : AV1P1_CAPTURE | AV1P1_NO_FILTERS) | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF | AV1P1_LR))) {
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
@@ -247,6 +248,7 @@ int main(int argc, char **argv)
     while (first < argc && argv[first][0] == '-') {
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
+        else if (!strcmp(argv[first], "-t") && first + 1 < argc) nthreads = atoi(argv[++first]);
         else if (!strcmp(argv[first], "-nocmp")) nocmp = 1;
         else if (!strcmp(argv[first], "-play")) play = nocmp = 1;
         else if (!strcmp(argv[first], "-w")) {
@@ -265,7 +267,7 @@ int main(int argc, char **argv)
         else break;
         first++;
     }
-    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
+    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w] [-t threads (avec -play)] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
     if (vk_init(&c.vk, 1)) return 1;
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;

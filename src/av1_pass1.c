@@ -1079,7 +1079,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     }
     br->cdefe_n = 0;
     if ((br->flags & AV1P1_CDEF) && f->seq_hdr->cdef) {
-        Dav1dTaskContext *const tc = &f->c->tc[f - f->c->fc];
+        Dav1dTaskContext *const tc = dav1d_av1gpu_taskctx(f);
         for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_cdef(tc, sby);
     }
     br->lre_n = 0;
