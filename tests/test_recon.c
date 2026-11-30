@@ -20,6 +20,14 @@
 #include "vk.h"
 
 static long n_lrf, n_cdf, n_dbf, n_rgpu, n_rup;
+#ifdef AV1GPU_SDL
+#include <SDL.h>
+static SDL_Window *win;
+static SDL_Renderer *ren;
+static SDL_Texture *tex;
+static int want_win, win_quit;
+static long win_t0;
+#endif
 static FILE *y4m_out;      /* -o : écrit les trames du GPU en .y4m */
 static long y4m_max = -1, y4m_n;
 static int nodb;   /* -nodb : reconstruction seule, sans déblocage */
@@ -56,6 +64,46 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     }
     if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
     const Av1ReconStats *st = av1_recon_stats(c->rec);
+#ifdef AV1GPU_SDL
+    if (want_win && !win_quit) {
+        const int lay = fr->seq->layout, hb = fr->seq->hbd;
+        const int sh = lay != DAV1D_PIXEL_LAYOUT_I444, sv = lay == DAV1D_PIXEL_LAYOUT_I420;
+        const int W = fr->width & ~1, H = fr->height & ~1, cw = W / 2, ch = H / 2;
+        if (!win) {
+            if (SDL_Init(SDL_INIT_VIDEO) || !(win = SDL_CreateWindow("av1gpu", SDL_WINDOWPOS_CENTERED,
+                    SDL_WINDOWPOS_CENTERED, W > 1280 ? W / 2 : W, W > 1280 ? H / 2 : H, SDL_WINDOW_RESIZABLE)) ||
+                !(ren = SDL_CreateRenderer(win, -1, 0)) ||
+                !(tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, W, H))) {
+                fprintf(stderr, "SDL : %s\n", SDL_GetError());
+                want_win = 0;
+                goto nowin;
+            }
+            SDL_RenderSetLogicalSize(ren, W, H);
+            win_t0 = SDL_GetTicks();
+        }
+        uint8_t *yuv = malloc((size_t)W * H + 2 * (size_t)cw * ch);
+        const int sft = hb ? 2 : 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) yuv[y * W + x] = (uint8_t)(av1_recon_pixel(c->rec, 0, x, y) >> sft);
+        for (int p = 1; p < 3; p++)
+            for (int y = 0; y < ch; y++)
+                for (int x = 0; x < cw; x++) {
+                    const int sx = sh ? x : 2 * x, sy = sv ? y : 2 * y;
+                    yuv[(size_t)W * H + (size_t)(p - 1) * cw * ch + y * cw + x] =
+                        lay == DAV1D_PIXEL_LAYOUT_I400 ? 128 : (uint8_t)(av1_recon_pixel(c->rec, p, sx, sy) >> sft);
+                }
+        SDL_UpdateYUVTexture(tex, NULL, yuv, W, yuv + (size_t)W * H, cw, yuv + (size_t)W * H + (size_t)cw * ch, cw);
+        free(yuv);
+        SDL_RenderClear(ren);
+        SDL_RenderCopy(ren, tex, NULL, NULL);
+        SDL_RenderPresent(ren);
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev))
+            if (ev.type == SDL_QUIT || (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)) win_quit = 1;
+        if (win_quit) exit(0);
+    }
+nowin:;
+#endif
     if (y4m_out && (y4m_max < 0 || y4m_n < y4m_max)) {
         const int lay = fr->seq->layout, hb = fr->seq->hbd;
         const int sh = lay != DAV1D_PIXEL_LAYOUT_I444, sv = lay == DAV1D_PIXEL_LAYOUT_I420;
@@ -168,6 +216,14 @@ int main(int argc, char **argv)
     while (first < argc && argv[first][0] == '-') {
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
+        else if (!strcmp(argv[first], "-w")) {
+#ifdef AV1GPU_SDL
+            want_win = 1;
+#else
+            fprintf(stderr, "compilé sans SDL2 : installez libsdl2-dev et relancez cmake\n");
+            return 1;
+#endif
+        }
         else if (!strcmp(argv[first], "-o") && first + 1 < argc) {
             y4m_out = fopen(argv[++first], "wb");
             if (!y4m_out) { perror("sortie"); return 1; }
@@ -176,7 +232,7 @@ int main(int argc, char **argv)
         else break;
         first++;
     }
-    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
+    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
     if (vk_init(&c.vk, 1)) return 1;
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
