@@ -20,6 +20,8 @@
 #include "vk.h"
 
 static long n_lrf, n_cdf, n_dbf;
+static FILE *y4m_out;      /* -o : écrit les trames du GPU en .y4m */
+static long y4m_max = -1, y4m_n;
 static int nodb;   /* -nodb : reconstruction seule, sans déblocage */
 
 typedef struct Ctx {
@@ -53,6 +55,29 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     }
     if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
     const Av1ReconStats *st = av1_recon_stats(c->rec);
+    if (y4m_out && (y4m_max < 0 || y4m_n < y4m_max)) {
+        const int lay = fr->seq->layout, hb = fr->seq->hbd;
+        const int sh = lay != DAV1D_PIXEL_LAYOUT_I444, sv = lay == DAV1D_PIXEL_LAYOUT_I420;
+        const int npl = lay == DAV1D_PIXEL_LAYOUT_I400 ? 1 : 3;
+        if (!y4m_n)
+            fprintf(y4m_out, "YUV4MPEG2 W%d H%d F30:1 Ip A1:1 C%s%s\n", fr->width, fr->height,
+                    lay == DAV1D_PIXEL_LAYOUT_I400 ? "mono" : lay == DAV1D_PIXEL_LAYOUT_I420 ? "420" :
+                    lay == DAV1D_PIXEL_LAYOUT_I422 ? "422" : "444", hb ? "p10" : "");
+        fprintf(y4m_out, "FRAME\n");
+        for (int p = 0; p < npl; p++) {
+            const int w = p ? (fr->width + sh) >> sh : fr->width, h = p ? (fr->height + sv) >> sv : fr->height;
+            uint8_t *buf = malloc((size_t)w * 2);
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    const uint32_t v = av1_recon_pixel(c->rec, p, x, y);
+                    if (hb) { buf[2 * x] = v & 255; buf[2 * x + 1] = v >> 8; } else buf[x] = (uint8_t)v;
+                }
+                fwrite(buf, hb ? 2 : 1, w, y4m_out);
+            }
+            free(buf);
+        }
+        y4m_n++;
+    }
     c->compared++;
     n_lrf += fr->n_lr > 0; n_cdf += fr->n_cdef > 0; n_dbf += fr->n_lf > 0;
     c->ops += fr->n_ops;
@@ -141,10 +166,15 @@ int main(int argc, char **argv)
     while (first < argc && argv[first][0] == '-') {
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
+        else if (!strcmp(argv[first], "-o") && first + 1 < argc) {
+            y4m_out = fopen(argv[++first], "wb");
+            if (!y4m_out) { perror("sortie"); return 1; }
+        }
+        else if (!strcmp(argv[first], "-n") && first + 1 < argc) y4m_max = atol(argv[++first]);
         else break;
         first++;
     }
-    if (argc <= first) { fprintf(stderr, "usage : %s [-v] video.ivf [...]\n", argv[0]); return 1; }
+    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
     if (vk_init(&c.vk, 1)) return 1;
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
@@ -162,6 +192,7 @@ int main(int argc, char **argv)
     if (c.pair_err) printf("ATTENTION : %ld bords mal appariés\n", c.pair_err);
     printf(bad || c.pair_err ? "RÉSULTAT : %ld pixels différents dans %ld trames\n"
                 : "RÉSULTAT : bit-exact (%ld pixel différent dans %ld trames)\n", c.bad_pix, c.bad_frames);
+    if (y4m_out) { fclose(y4m_out); printf("%ld trames écrites en y4m\n", y4m_n); }
     av1_recon_destroy(c.rec);
     vk_destroy(&c.vk);
     return bad != 0 || c.pair_err != 0;
