@@ -30,6 +30,7 @@ typedef struct VkBuf {
     void *map;             /* vue CPU (directe, ou tampon de transit) */
     VkBuffer stg;          /* tampon de transit (GPU dédié seulement) */
     VkDeviceMemory stg_mem;
+    int persist;           /* reste en VRAM : ni envoyé avant ni relu après chaque séquence */
 } VkBuf;
 
 typedef struct VkPipe {

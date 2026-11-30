@@ -19,7 +19,7 @@
 #include "ivf.h"
 #include "vk.h"
 
-static long n_lrf, n_cdf, n_dbf;
+static long n_lrf, n_cdf, n_dbf, n_rgpu, n_rup;
 static FILE *y4m_out;      /* -o : écrit les trames du GPU en .y4m */
 static long y4m_max = -1, y4m_n;
 static int nodb;   /* -nodb : reconstruction seule, sans déblocage */
@@ -40,6 +40,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     Ctx *c = opaque;
     c->frames++;
     c->pair_err = fr->n_pair_err;
+    av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
     if (!fr->has_capture) return;
     if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
         c->skipped++;
@@ -79,6 +80,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
         y4m_n++;
     }
     c->compared++;
+    n_rgpu += st->refs_gpu; n_rup += st->refs_up;
     n_lrf += fr->n_lr > 0; n_cdf += fr->n_cdef > 0; n_dbf += fr->n_lf > 0;
     c->ops += fr->n_ops;
     c->levels += st->n_levels;
@@ -184,6 +186,7 @@ int main(int argc, char **argv)
            "(plus large : %d opérations)\n", c.compared, c.ops,
            c.compared ? (double)c.levels / c.compared : 0.0, c.max_width);
     printf("Temps GPU %.1f ms, planification CPU %.1f ms\n", c.gpu_us / 1e3, c.plan_us / 1e3);
+    printf("Références : %ld gardées par le GPU, %ld envoyées depuis dav1d\n", n_rgpu, n_rup);
     printf("Filtres actifs : déblocage %ld trames, CDEF %ld, restauration %ld\n", n_dbf, n_cdf, n_lrf);
     if (c.skipped)
         printf("Trames ignorées par cause : inter-intra %ld, OBMC %ld, warp %ld, échelle %ld, "

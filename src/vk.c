@@ -308,7 +308,7 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
     for (size_t s = 0; s < nsteps; s++)
         for (uint32_t i = 0; i < steps[s].pipe->nbind; i++) {
             VkBuf *b = steps[s].pipe->bound[i];
-            if (!b || !b->stg) continue;
+            if (!b || !b->stg || b->persist) continue;
             size_t k = 0;
             while (k < nu && uniq[k] != b) k++;
             if (k == nu && nu < 64) uniq[nu++] = b;

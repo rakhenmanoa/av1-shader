@@ -20,6 +20,9 @@ void av1_recon_destroy(Av1Recon *r);
  * Les pixels sont ensuite lus avec av1_recon_pixel(). */
 int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr);
 
+/* Oublie la référence enregistrée pour cette image dav1d (trame non reconstruite par le GPU) */
+void av1_recon_invalidate(Av1Recon *r, const void *key);
+
 /* Pixel (x, y) du plan p de la dernière trame reconstruite */
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y);
 
@@ -29,6 +32,7 @@ typedef struct Av1ReconStats {
     int max_width;         /* opérations dans la plus large vague */
     double gpu_us;         /* temps GPU */
     double plan_us;        /* temps de planification (CPU) */
+    int refs_gpu, refs_up; /* références retrouvées sur le GPU / envoyées depuis dav1d */
 } Av1ReconStats;
 const Av1ReconStats *av1_recon_stats(const Av1Recon *r);
 

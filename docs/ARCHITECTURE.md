@@ -251,3 +251,14 @@ l'exactitude des trames précédentes.
   à optimiser à l'étape 8 en traitant plusieurs petits blocs par workgroup.
 - **Shared memory : 16 Ko** par workgroup (64×64 int32), le minimum garanti
   par Vulkan, donc compatible Turnip/Adreno.
+
+
+## Références gardées par le GPU
+
+Les trames finales (après déblocage, CDEF et restauration) sont copiées dans un
+atlas persistant de 10 emplacements (plans serrés, un pixel par entier), qui reste
+en VRAM. Une référence est retrouvée par l'identité de l'image dav1d
+(`Av1P1Frame.cur_key`, `Av1RefPic.data[0]`) ; si elle est absente (trame ignorée,
+début de flux) elle est envoyée depuis la copie de dav1d. `test_recon` affiche
+combien de références viennent du GPU : la chaîne de trames est ainsi vérifiée de
+bout en bout contre dav1d, et plus trame par trame.

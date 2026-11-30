@@ -1133,6 +1133,7 @@ static void on_post(void *cookie, Dav1dFrameContext *f)
         br->fr.ref_data[i] = f->cur.data[i];
         br->fr.ref_stride[i] = f->cur.stride[i ? 1 : 0];
     }
+    br->fr.cur_key = f->cur.data[0];
     br->fr.ref_w4 = f->bw;
     br->fr.ref_h4 = f->bh;
     br->cb(br->opaque, &br->fr);
