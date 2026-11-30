@@ -56,7 +56,32 @@ trame en deux passes : (1) entropie, qui range blocs et coefficients dans
   dav1d ne fait plus que la passe 1 puis appelle av1gpu ;
 - alloue les tampons de passe 1 dans ce mode (`DAV1D_USES_2PASS`) ;
 - option de test : refaire la passe 2 de dav1d sur le CPU à partir des seules
-  données exportées.
+  données exportées, avec un second rappel ensuite ;
+- `dav1d_av1gpu_walk()` : parcours de passe 2 sans filtres, pour construire
+  les listes de travail du GPU (voir ci-dessous).
+
+### Parcours des blocs : les enregistreurs
+
+Pour savoir quoi calculer sur le GPU (quels blocs de transformée, où, avec
+quels coefficients, dans quel ordre), av1gpu ne réécrit pas la logique des
+partitions d'AV1. Il fait parcourir les blocs à dav1d lui-même
+(`dav1d_av1gpu_walk`), avec un `f->dsp` dont les fonctions de pixels sont
+remplacées :
+
+- `itxfm_add[tx][type]` → enregistreur : note la destination (donc plan et
+  position), le pointeur de coefficients, la taille, le type et l'eob ;
+- prédiction intra, CFL, palette, compensation de mouvement → ne font rien.
+
+dav1d fait ainsi le parcours exact (découpage des transformées inter,
+blocs 64x64 découpés par 16, chroma…) sans calculer un pixel. Les notes
+deviennent une liste de jobs (`Av1TxJob`) et un tampon de coefficients
+compacté, prêts pour le GPU.
+
+`test_recon_itx` vérifie la chaîne complète sur de vraies vidéos : pendant
+la passe 2 CPU de dav1d, chaque transformée est capturée (prédiction juste
+avant, résultat juste après), et on vérifie que
+`clip(prédiction + résidu GPU) == résultat dav1d` pour chaque bloc, et que
+les coefficients envoyés au GPU sont ceux que dav1d lit.
 
 `src/av1_pass1.c` est le seul fichier d'av1gpu qui lit les structures
 internes de dav1d. Il remet aussi à zéro les coefficients après usage : la
@@ -108,7 +133,7 @@ Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
 | 2     | En-tête de trame complet (quant, segmentation, filtres, tuiles) | ✅ identique à dav1d |
 | 3a    | Décodeur arithmétique (msac) en GLSL — conservé en option   | ✅ bit-exact|
 | 3     | **Hybride** : 1re passe dav1d sur CPU, export vers av1gpu   | ✅ vérifié  |
-| 3c    | Parcours des blocs sur CPU -> listes de travail GPU (TxBlock…) | à faire |
+| 3c    | Parcours des blocs (enregistreurs) -> jobs GPU, transformées sur vraies vidéos | ✅ bit-exact |
 | 4     | Prédiction intra (directionnelle, smooth, paeth, CFL, palette, filter-intra) en front d'onde | à faire |
 | 5     | Deblocking + CDEF + loop restoration → **1re image clé décodée** | à faire |
 | 6     | Inter : syntaxe + MC 8-tap, compound, OBMC, warped, refmvs  | à faire     |

@@ -72,7 +72,7 @@ static int decode_file(const char *path, int mode, Stats *st, PicList *keep, dou
     s.logger.callback = NULL;
     Dav1dContext *c;
     if (dav1d_open(&c, &s)) return -1;
-    if (mode && av1p1_attach(c, on_frame, st, mode == 2)) {
+    if (mode && av1p1_attach(c, on_frame, st, mode == 2 ? AV1P1_CPU_PASS2 : 0)) {
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
         return -1;
     }

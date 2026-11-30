@@ -77,6 +77,7 @@ ninja -C build
 | `test_msac`  | décodeur arithmétique : ~4,7 millions de symboles + état des CDF |
 | `test_parse` | en-têtes de séquence et de trame, image par image, contre libdav1d |
 | `bench_msac` | vitesse du décodeur arithmétique : GPU (mémoire globale / partagée) contre CPU |
+| `test_recon_itx x.ivf ...` | transformées GPU sur les vrais coefficients de vidéos, comparées bloc par bloc à dav1d |
 | `av1gpu-pass1 x.ivf --verify` | la 1re passe exporte tout : images reconstruites depuis elle seule == dav1d |
 | `av1gpu-pass1 x.ivf -v` | blocs et coefficients par trame, part du temps CPU qui reviendra au GPU |
 
