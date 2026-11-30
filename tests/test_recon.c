@@ -24,6 +24,7 @@ typedef struct Ctx {
     Av1Recon *rec;
     long frames, compared, skipped, bad_frames, bad_pix, pair_err;
     long ops, levels;
+    long unsup[8];
     double gpu_us, plan_us;
     int max_width;
     int verbose;
@@ -37,6 +38,8 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     if (!fr->has_capture) return;
     if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
         c->skipped++;
+        for (int k = 0; k < 8; k++) c->unsup[k] += fr->unsup_kind[k] > 0;
+        if (fr->has_inter) c->unsup[7]++;
         return;
     }
     if (c->verbose) {
@@ -142,6 +145,10 @@ int main(int argc, char **argv)
            "(plus large : %d opérations)\n", c.compared, c.ops,
            c.compared ? (double)c.levels / c.compared : 0.0, c.max_width);
     printf("Temps GPU %.1f ms, planification CPU %.1f ms\n", c.gpu_us / 1e3, c.plan_us / 1e3);
+    if (c.skipped)
+        printf("Trames ignorées par cause : inter-intra %ld, OBMC %ld, warp %ld, échelle %ld, "
+               "intra en tampon %ld, autre %ld, IntraBC %ld\n",
+               c.unsup[1], c.unsup[2], c.unsup[3], c.unsup[4], c.unsup[5], c.unsup[0], c.unsup[7]);
     if (c.pair_err) printf("ATTENTION : %ld bords mal appariés\n", c.pair_err);
     printf(bad || c.pair_err ? "RÉSULTAT : %ld pixels différents dans %ld trames\n"
                 : "RÉSULTAT : bit-exact (%ld pixel différent dans %ld trames)\n", c.bad_pix, c.bad_frames);

@@ -36,7 +36,7 @@ struct TxBlock {
 };
 TxBlock load_block()
 {
-    int o = int(pc.block_base + gl_WorkGroupID.x) * 16;
+    int o = int(pc.block_base + gl_WorkGroupID.x) * 32;
     int plane = opv[o + 1];
     int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
     int po = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;

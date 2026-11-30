@@ -57,7 +57,7 @@ int hfilt(int x, int y, int fb, int sh)
 
 void main()
 {
-    int o = int(pc.base + gl_WorkGroupID.x) * 16;
+    int o = int(pc.base + gl_WorkGroupID.x) * 32;
     int plane = opv[o + 1];
     int x0 = opv[o + 2], y0 = opv[o + 3], w = opv[o + 4], h = opv[o + 5];
     int f2d = opv[o + 6], mx = opv[o + 7], my = opv[o + 8];

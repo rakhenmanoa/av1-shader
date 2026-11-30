@@ -43,8 +43,9 @@ typedef struct Av1IpredCap {
 } Av1IpredCap;
 
 /* Une opération de reconstruction, dans l'ordre de décodage de dav1d.
- * Tous les champs sont des int32 (le shader lit la même disposition). */
-enum { AV1_OP_INTRA = 0, AV1_OP_CFL_PRED = 1, AV1_OP_CFL_AC = 2, AV1_OP_PAL = 3, AV1_OP_RESID = 4, AV1_OP_MC = 5 };
+ * Tous les champs sont des int32 (les shaders lisent la même disposition :
+ * 32 entiers par opération). */
+enum { AV1_OP_INTRA = 0, AV1_OP_CFL_PRED = 1, AV1_OP_CFL_AC = 2, AV1_OP_PAL = 3, AV1_OP_RESID = 4, AV1_OP_MC = 5, AV1_OP_COMP = 6 };
 enum { AV1_OPF_LEFT = 1, AV1_OPF_TOP = 2, AV1_OPF_TR = 4, AV1_OPF_BL = 8, AV1_OPF_FEDGE = 16 };
 /* Une image de référence vue par la trame (adresses de dav1d, valables pendant le rappel) */
 typedef struct Av1RefPic {
@@ -74,6 +75,17 @@ typedef struct Av1Op {
        de la source dans la référence (début du bloc), tile_w4 = numéro de référence,
        puis position dans le tampon de références (rempli par av1_recon) ; tile_h4 = pas
        de ce tampon ; aux0, aux1 = taille du plan de référence (écrêtage). */
+    /* COMP (prédiction composée d'un bloc d'un plan : deux compensations de mouvement
+       « prep » combinées) : e[0..7] = 1re référence, e[8..15] = 2e, chacune
+       { numéro de référence puis position dans le tampon de références, largeur du plan,
+         hauteur du plan, x source, y source, mx, my, filtre 2D } ;
+       mode = combinaison (0 moyenne, 1 pondérée, 2 masque, 3 masque calculé) ;
+       angle = poids (pondérée) ou signe (masque calculé) ; a = position du masque ;
+       tile_w4 = origine du masque (0 : réserve op_pool, 1 : tampon de masques) ;
+       b = sortie du masque calculé dans le tampon de masques ; flags = sous-échantillonnage
+       du masque calculé (0 : 4:4:4, 1 : 4:2:2, 2 : 4:2:0) ; aux2 = opération dont dépend
+       le masque lu (-1 : aucune). */
+    int32_t e[16];
 } Av1Op;
 
 typedef struct Av1P1Frame {
@@ -105,7 +117,10 @@ typedef struct Av1P1Frame {
     int n_ops;
     const Av1Op *ops;
     const int32_t *op_pool;
+    size_t n_op_pool;
     size_t n_ac;              /* taille du tampon AC (entiers) */
+    size_t n_mask;            /* taille du tampon de masques de la prédiction composée (entiers) */
+    long unsup_kind[8];       /* par cause : 0 autre, 1 blend (inter-intra), 2 OBMC, 3 warp, 4 échelle, 5 intra dans un tampon */
     long n_unsup;             /* appels de fonctions inter non gérées (trame inutilisable si > 0) */
     int n_refs;
     Av1RefPic refs[8];

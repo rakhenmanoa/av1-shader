@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx test_msac test_ipred recon_pred recon_mc)
+set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp)
 set(SPV_HEADERS)
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
