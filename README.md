@@ -11,7 +11,8 @@ compute** (transformées, prédiction, filtres).
 - décodeur arithmétique AV1 (msac) en shader (conservé en option : trop lent
   pour une seule tuile, voir `bench_msac`) ;
 - export de la 1re passe de dav1d (blocs, coefficients) vers av1gpu ;
-- transformées inverses AV1 complètes en shader.
+- transformées inverses AV1 complètes en shader ;
+- fonctions de prédiction intra AV1 complètes en shader (tous les modes).
 
 Voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le plan complet.
 
@@ -77,6 +78,7 @@ ninja -C build
 | `test_msac`  | décodeur arithmétique : ~4,7 millions de symboles + état des CDF |
 | `test_parse` | en-têtes de séquence et de trame, image par image, contre libdav1d |
 | `bench_msac` | vitesse du décodeur arithmétique : GPU (mémoire globale / partagée) contre CPU |
+| `test_ipred x.ivf ...` | prédiction intra GPU (tous les modes, CFL, palette) refaite depuis les entrées capturées de dav1d |
 | `test_recon_itx x.ivf ...` | transformées GPU sur les vrais coefficients de vidéos, comparées bloc par bloc à dav1d |
 | `av1gpu-pass1 x.ivf --verify` | la 1re passe exporte tout : images reconstruites depuis elle seule == dav1d |
 | `av1gpu-pass1 x.ivf -v` | blocs et coefficients par trame, part du temps CPU qui reviendra au GPU |

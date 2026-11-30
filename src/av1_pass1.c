@@ -61,6 +61,16 @@ typedef struct Bridge {
     size_t cap_pix_n, cap_pix_cap, cap_recon_cap;
     int32_t *cap_coefs;
     size_t cap_coefs_n, cap_coefs_cap;
+
+    /* capture des prédictions */
+    Av1IpredCap *ip;
+    size_t n_ip, cap_ip;
+    int32_t *ip_pool;
+    size_t ip_pool_n, ip_pool_cap;
+    void (*orig_intra[2][N_IMPL_INTRA_PRED_MODES])(void);
+    void (*orig_cfl_pred[2][DC_128_PRED + 1])(void);
+    void (*orig_cfl_ac[2][3])(void);
+    void (*orig_pal[2])(void);
 } Bridge;
 
 static Bridge *g_br; /* décodeur mono-thread : un seul pont actif à la fois */
@@ -139,6 +149,139 @@ WRAP17(17) WRAP17(18)
 static const itx_any_fn REC_TABLE[N_RECT_TX_SIZES][N_TX_TYPES_PLUS_LL] = TABLE(rec);
 static const itx_any_fn CAP_TABLE[N_RECT_TX_SIZES][N_TX_TYPES_PLUS_LL] = TABLE(cap);
 
+
+/* ---- capture des prédictions (vérification) ------------------------------ */
+
+static inline int rd_px(const void *p, ptrdiff_t idx, int hbd)
+{
+    return hbd ? ((const uint16_t *)p)[idx] : ((const uint8_t *)p)[idx];
+}
+
+static uint32_t pool_alloc(Bridge *br, size_t n)
+{
+    br->ip_pool = grow(br->ip_pool, &br->ip_pool_cap, br->ip_pool_n + n, 4);
+    uint32_t off = (uint32_t)br->ip_pool_n;
+    br->ip_pool_n += n;
+    return off;
+}
+
+static Av1IpredCap *new_cap(Bridge *br)
+{
+    br->ip = grow(br->ip, &br->cap_ip, br->n_ip + 1, sizeof(Av1IpredCap));
+    Av1IpredCap *c = &br->ip[br->n_ip++];
+    memset(c, 0, sizeof(*c));
+    return c;
+}
+
+static uint32_t save_edge(Bridge *br, const void *topleft)
+{
+    uint32_t off = pool_alloc(br, 257);
+    const uint8_t *base = (const uint8_t *)topleft - 128 * (br->hbd ? 2 : 1);
+    for (int i = 0; i < 257; i++) br->ip_pool[off + i] = rd_px(base, i, br->hbd);
+    return off;
+}
+
+static uint32_t save_block(Bridge *br, const void *dst, ptrdiff_t stride, int w, int h)
+{
+    uint32_t off = pool_alloc(br, (size_t)w * h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            br->ip_pool[off + y * w + x] = rd_px((const uint8_t *)dst + y * stride, x, br->hbd);
+    return off;
+}
+
+typedef void (*intra_any_fn)(void *, ptrdiff_t, const void *, int, int, int, int, int, int);
+typedef void (*cflp_any_fn)(void *, ptrdiff_t, const void *, int, int, const int16_t *, int, int);
+typedef void (*cfla_any_fn)(int16_t *, const void *, ptrdiff_t, int, int, int, int);
+typedef void (*pal_any_fn)(void *, ptrdiff_t, const void *, const uint8_t *, int, int);
+
+static void cap_intra(int m, void *dst, ptrdiff_t stride, const void *tl, int w, int h,
+                      int angle, int mw, int mh, int bdmax)
+{
+    Bridge *br = g_br;
+    Av1IpredCap *c = new_cap(br);
+    c->kind = AV1_CAP_INTRA; c->mode = (uint8_t)m; c->w = (uint8_t)w; c->h = (uint8_t)h;
+    c->angle = angle; c->a = (int16_t)mw; c->b = (int16_t)mh;
+    c->in_off = save_edge(br, tl);
+    ((intra_any_fn)br->orig_intra[br->hbd][m])(dst, stride, tl, w, h, angle, mw, mh, bdmax);
+    c = &br->ip[br->n_ip - 1];
+    c->out_off = save_block(br, dst, stride, w, h);
+}
+
+static void cap_cflp(int m, void *dst, ptrdiff_t stride, const void *tl, int w, int h,
+                     const int16_t *ac, int alpha, int bdmax)
+{
+    Bridge *br = g_br;
+    Av1IpredCap *c = new_cap(br);
+    c->kind = AV1_CAP_CFL_PRED; c->mode = (uint8_t)m; c->w = (uint8_t)w; c->h = (uint8_t)h;
+    c->angle = alpha;
+    c->in_off = save_edge(br, tl);
+    uint32_t aoff = pool_alloc(br, (size_t)w * h);
+    for (int i = 0; i < w * h; i++) br->ip_pool[aoff + i] = ac[i];
+    ((cflp_any_fn)br->orig_cfl_pred[br->hbd][m])(dst, stride, tl, w, h, ac, alpha, bdmax);
+    c = &br->ip[br->n_ip - 1];
+    c->in2_off = aoff;
+    c->out_off = save_block(br, dst, stride, w, h);
+}
+
+static void cap_cfla(int m, int16_t *ac, const void *ypx, ptrdiff_t stride,
+                     int w_pad, int h_pad, int cw, int ch)
+{
+    Bridge *br = g_br;
+    static const uint8_t ss[3][2] = { { 1, 1 }, { 1, 0 }, { 0, 0 } }; /* 420, 422, 444 */
+    const int ssh = ss[m][0], ssv = ss[m][1];
+    const int lw = cw << ssh, lh = ch << ssv;
+    Av1IpredCap *c = new_cap(br);
+    c->kind = AV1_CAP_CFL_AC; c->mode = (uint8_t)m; c->w = (uint8_t)cw; c->h = (uint8_t)ch;
+    c->a = (int16_t)w_pad; c->b = (int16_t)h_pad; c->ss_hor = (uint8_t)ssh; c->ss_ver = (uint8_t)ssv;
+    uint32_t in = pool_alloc(br, (size_t)lw * lh);
+    /* ne lire que la zone que dav1d lit (le reste peut sortir de l'image) */
+    const int vw = (cw - 4 * w_pad) << ssh, vh = (ch - 4 * h_pad) << ssv;
+    for (int y = 0; y < lh; y++)
+        for (int x = 0; x < lw; x++)
+            br->ip_pool[in + y * lw + x] = (x < vw && y < vh)
+                ? rd_px((const uint8_t *)ypx + y * stride, x, br->hbd) : 0;
+    ((cfla_any_fn)br->orig_cfl_ac[br->hbd][m])(ac, ypx, stride, w_pad, h_pad, cw, ch);
+    uint32_t out = pool_alloc(br, (size_t)cw * ch);
+    for (int i = 0; i < cw * ch; i++) br->ip_pool[out + i] = ac[i];
+    c = &br->ip[br->n_ip - 1];
+    c->in_off = in;
+    c->out_off = out;
+}
+
+static void cap_pal(void *dst, ptrdiff_t stride, const void *pal, const uint8_t *idx, int w, int h)
+{
+    Bridge *br = g_br;
+    Av1IpredCap *c = new_cap(br);
+    c->kind = AV1_CAP_PAL; c->w = (uint8_t)w; c->h = (uint8_t)h;
+    uint32_t po = pool_alloc(br, 8);
+    for (int i = 0; i < 8; i++) br->ip_pool[po + i] = rd_px(pal, i, br->hbd);
+    uint32_t io = pool_alloc(br, (size_t)w * h / 2);
+    for (int i = 0; i < w * h / 2; i++) br->ip_pool[io + i] = idx[i];
+    ((pal_any_fn)br->orig_pal[br->hbd])(dst, stride, pal, idx, w, h);
+    c = &br->ip[br->n_ip - 1];
+    c->in_off = po;
+    c->in2_off = io;
+    c->out_off = save_block(br, dst, stride, w, h);
+}
+
+#define CAP_INTRA(m) static void cap_intra_##m(void *d, ptrdiff_t s, const void *t, int w, int h, \
+    int a, int mw, int mh, int b) { cap_intra(m, d, s, t, w, h, a, mw, mh, b); }
+CAP_INTRA(0) CAP_INTRA(1) CAP_INTRA(2) CAP_INTRA(3) CAP_INTRA(4) CAP_INTRA(5) CAP_INTRA(6)
+CAP_INTRA(7) CAP_INTRA(8) CAP_INTRA(9) CAP_INTRA(10) CAP_INTRA(11) CAP_INTRA(12) CAP_INTRA(13)
+static const intra_any_fn CAP_INTRA_TABLE[14] = {
+    cap_intra_0, cap_intra_1, cap_intra_2, cap_intra_3, cap_intra_4, cap_intra_5, cap_intra_6,
+    cap_intra_7, cap_intra_8, cap_intra_9, cap_intra_10, cap_intra_11, cap_intra_12, cap_intra_13 };
+#define CAP_CFLP(m) static void cap_cflp_##m(void *d, ptrdiff_t s, const void *t, int w, int h, \
+    const int16_t *ac, int al, int b) { cap_cflp(m, d, s, t, w, h, ac, al, b); }
+CAP_CFLP(0) CAP_CFLP(1) CAP_CFLP(2) CAP_CFLP(3) CAP_CFLP(4) CAP_CFLP(5)
+static const cflp_any_fn CAP_CFLP_TABLE[6] = {
+    cap_cflp_0, cap_cflp_1, cap_cflp_2, cap_cflp_3, cap_cflp_4, cap_cflp_5 };
+#define CAP_CFLA(m) static void cap_cfla_##m(int16_t *ac, const void *y, ptrdiff_t s, int wp, \
+    int hp, int cw, int ch) { cap_cfla(m, ac, y, s, wp, hp, cw, ch); }
+CAP_CFLA(0) CAP_CFLA(1) CAP_CFLA(2)
+static const cfla_any_fn CAP_CFLA_TABLE[3] = { cap_cfla_0, cap_cfla_1, cap_cfla_2 };
+
 /* Ne fait rien. Remplace les fonctions de prédiction et de compensation de
  * mouvement pendant le parcours. Toutes renvoient void ; les arguments en
  * trop sont ignorés par les conventions d'appel x86-64 et AArch64. */
@@ -175,6 +318,25 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
     NOOP_ONE(w->mc.warp8x8);
     NOOP_ONE(w->mc.warp8x8t);
     NOOP_ONE(w->mc.emu_edge);
+
+    /* capture des prédictions pendant la 2e passe CPU de vérification */
+    Dav1dDSPContext *cd = &br->cap_dsp[hbd];
+    for (int m = 0; m < N_IMPL_INTRA_PRED_MODES; m++) {
+        br->orig_intra[hbd][m] = (void (*)(void))real->ipred.intra_pred[m];
+        if (real->ipred.intra_pred[m])
+            cd->ipred.intra_pred[m] = (angular_ipred_fn)(void (*)(void))CAP_INTRA_TABLE[m];
+    }
+    for (int m = 0; m <= DC_128_PRED; m++) {
+        br->orig_cfl_pred[hbd][m] = (void (*)(void))real->ipred.cfl_pred[m];
+        if (real->ipred.cfl_pred[m])
+            cd->ipred.cfl_pred[m] = (cfl_pred_fn)(void (*)(void))CAP_CFLP_TABLE[m];
+    }
+    for (int m = 0; m < 3; m++) {
+        br->orig_cfl_ac[hbd][m] = (void (*)(void))real->ipred.cfl_ac[m];
+        cd->ipred.cfl_ac[m] = (cfl_ac_fn)(void (*)(void))CAP_CFLA_TABLE[m];
+    }
+    br->orig_pal[hbd] = (void (*)(void))real->ipred.pal_pred;
+    cd->ipred.pal_pred = (pal_pred_fn)(void (*)(void))cap_pal;
 
     for (int tx = 0; tx < N_RECT_TX_SIZES; tx++)
         for (int tp = 0; tp < N_TX_TYPES_PLUS_LL; tp++) {
@@ -281,6 +443,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
         /* la 2e passe CPU de dav1d suit : on capture ses transformées,
          * et le rappel utilisateur aura lieu dans on_post() */
         br->cap_pix_n = br->cap_coefs_n = 0;
+        br->n_ip = br->ip_pool_n = 0;
         f->dsp = &br->cap_dsp[hbd];
         return;
     }
@@ -302,6 +465,9 @@ static void on_post(void *cookie, Dav1dFrameContext *f)
     br->fr.cap_pred = br->cap_pred;
     br->fr.cap_recon = br->cap_recon;
     br->fr.cap_coefs = br->cap_coefs;
+    br->fr.n_ipred = (int)br->n_ip;
+    br->fr.ipred = br->ip;
+    br->fr.ip_pool = br->ip_pool;
     br->cb(br->opaque, &br->fr);
 }
 

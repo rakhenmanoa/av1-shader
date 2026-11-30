@@ -26,6 +26,22 @@ typedef struct Av1TxJob {
     uint16_t x, y;       /* position en pixels dans le plan */
 } Av1TxJob;
 
+/* Capture d'une prédiction de dav1d (vérification, AV1P1_CAPTURE) */
+enum { AV1_CAP_INTRA = 0, AV1_CAP_CFL_PRED = 1, AV1_CAP_CFL_AC = 2, AV1_CAP_PAL = 3 };
+typedef struct Av1IpredCap {
+    uint8_t kind;        /* AV1_CAP_* */
+    uint8_t mode;        /* case de la table de dav1d (intra_pred[] ou cfl_pred[]) */
+    uint8_t w, h;        /* taille en pixels (CFL_AC : taille chroma) */
+    int32_t angle;       /* INTRA : angle | drapeaux ; CFL_PRED : alpha */
+    int16_t a, b;        /* INTRA : max_width, max_height ; CFL_AC : w_pad, h_pad */
+    uint8_t ss_hor, ss_ver;  /* CFL_AC */
+    uint8_t pad[2];
+    uint32_t in_off;     /* INTRA/CFL_PRED : 257 pixels de bord (coin au milieu) ;
+                            CFL_AC : luma (w<<ss_hor)*(h<<ss_ver) ; PAL : 8 couleurs */
+    uint32_t in2_off;    /* CFL_PRED : AC (w*h) ; PAL : indices (w*h/2 octets) */
+    uint32_t out_off;    /* sortie w*h (CFL_AC : AC w*h) */
+} Av1IpredCap;
+
 typedef struct Av1P1Frame {
     const Dav1dSequenceHeader *seq;
     const Dav1dFrameHeader *hdr;
@@ -47,6 +63,9 @@ typedef struct Av1P1Frame {
     int has_capture;
     const uint16_t *cap_pred, *cap_recon;   /* concaténés, w*h par job */
     const int32_t *cap_coefs;               /* concaténés, même taille que coefs */
+    int n_ipred;                            /* prédictions capturées, dans l'ordre */
+    const Av1IpredCap *ipred;
+    const int32_t *ip_pool;                 /* données référencées par les *_off */
 
     void *internal;           /* Dav1dFrameContext * (usage interne d'av1gpu) */
 } Av1P1Frame;

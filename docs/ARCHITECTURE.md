@@ -134,7 +134,8 @@ Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
 | 3a    | Décodeur arithmétique (msac) en GLSL — conservé en option   | ✅ bit-exact|
 | 3     | **Hybride** : 1re passe dav1d sur CPU, export vers av1gpu   | ✅ vérifié  |
 | 3c    | Parcours des blocs (enregistreurs) -> jobs GPU, transformées sur vraies vidéos | ✅ bit-exact |
-| 4     | Prédiction intra (directionnelle, smooth, paeth, CFL, palette, filter-intra) en front d'onde | à faire |
+| 4a    | Fonctions de prédiction intra en GLSL (tous les modes, CFL, palette), vérifiées sur les entrées capturées | ✅ bit-exact |
+| 4b    | Bords construits par le GPU + reconstruction intra par vagues -> images clés complètes | à faire |
 | 5     | Deblocking + CDEF + loop restoration → **1re image clé décodée** | à faire |
 | 6     | Inter : syntaxe + MC 8-tap, compound, OBMC, warped, refmvs  | à faire     |
 | 7     | Film grain, superres, sortie vers mpv (dmabuf / Vulkan)     | à faire     |
@@ -157,6 +158,26 @@ Le test compare donc les symboles jusqu'à la fin des données.
 Les boucles sont écrites en `for` bornées plutôt qu'en `do/while` :
 llvmpipe plantait sur la forme d'origine en flot divergent, et la forme
 bornée est plus simple pour tous les compilateurs de shaders.
+
+## Prédiction intra (`shaders/ipred.glsl`)
+
+Portage de `dav1d/src/ipred_tmpl.c` : DC (4 variantes), V, H, Paeth,
+lissées (3), directionnelles Z1/Z2/Z3 avec filtrage et suréchantillonnage
+des bords, filter-intra, CFL (calcul de l'AC et prédiction), palette.
+Les tables (poids de lissage, dérivées d'angles, filtres filter-intra) sont
+générées depuis dav1d par `tools/gen_ipred_tables.c`, sous une forme
+indépendante de l'architecture (dav1d range les filtres différemment sur x86).
+
+Vérification en deux temps :
+
+1. **fait** — `test_ipred` : pendant la reconstruction CPU de dav1d, chaque
+   prédiction est capturée avec ses entrées exactes (257 pixels de bord,
+   mode, angle et drapeaux, AC de CFL, palette) et sa sortie ; le GPU refait
+   la prédiction depuis les mêmes entrées. 87 492 prédictions sur les 10
+   vidéos de test, tous modes confondus : identiques.
+2. **à faire** — le GPU construit lui-même les bords à partir de sa propre
+   reconstruction, avec un ordonnancement par vagues (chaque bloc attend
+   ses voisins du dessus et de gauche), et on compare des images entières.
 
 ## Choix techniques
 

@@ -1,0 +1,54 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/*
+ * Banc de test de la prédiction intra : chaque invocation refait une
+ * prédiction capturée pendant la reconstruction de dav1d, à partir des
+ * mêmes entrées (bords, mode, angle, AC de CFL, palette).
+ */
+layout(local_size_x = 64) in;
+
+struct IpJob {
+    int kind, mode, w, h;
+    int angle, a, b, ss_hor;
+    int ss_ver, in_off, in2_off, out_off;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer Jobs { IpJob jobs[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Pool { int pool[]; };
+layout(std430, set = 0, binding = 2) buffer Out { int outv[]; };
+
+layout(push_constant) uniform PC { int bdmax; int njobs; } pc;
+
+int g_kind, g_w, g_out, g_in, g_in2, g_lw;
+
+#define IPRED_PUT(x, y, v)  outv[g_out + (y) * g_w + (x)] = (v)
+#define IPRED_GET(x, y)     outv[g_out + (y) * g_w + (x)]
+#define PAL_COLOR(i)        pool[g_in + (i)]
+#define PAL_IDX_BYTE(i)     pool[g_in2 + (i)]
+#define CFL_Y(x, y)         pool[g_in + (y) * g_lw + (x)]
+#define AC_SET(i, v)        outv[g_out + (i)] = (v)
+#define AC_GET(i)           (g_kind == 2 ? outv[g_out + (i)] : pool[g_in2 + (i)])
+
+#include "ipred.glsl"
+
+void main()
+{
+    int id = int(gl_GlobalInvocationID.x);
+    if (id >= pc.njobs) return;
+    IpJob j = jobs[id];
+    ipred_bdmax = pc.bdmax;
+    g_kind = j.kind;
+    g_w = j.w;
+    g_out = j.out_off;
+    g_in = j.in_off;
+    g_in2 = j.in2_off;
+    g_lw = j.w << j.ss_hor;
+
+    if (j.kind == 0 || j.kind == 1)
+        for (int i = 0; i < 257; i++) E[i] = pool[j.in_off + i];
+
+    if (j.kind == 0)      intra_pred(j.mode, j.w, j.h, j.angle, j.a, j.b);
+    else if (j.kind == 1) cfl_pred(j.mode, j.w, j.h, j.angle);
+    else if (j.kind == 2) cfl_ac(j.a, j.b, j.w, j.h, j.ss_hor, j.ss_ver);
+    else                  pal_pred(j.w, j.h);
+}

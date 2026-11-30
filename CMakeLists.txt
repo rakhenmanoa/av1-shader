@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx test_msac)
+set(SHADERS itx test_msac test_ipred)
 set(SPV_HEADERS)
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
@@ -20,7 +20,8 @@ foreach(s ${SHADERS})
     COMMAND ${GLSLANG} -V --target-env vulkan1.1 --vn ${s}_spv
             -o ${out} ${CMAKE_SOURCE_DIR}/shaders/${s}.comp
     DEPENDS ${CMAKE_SOURCE_DIR}/shaders/${s}.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl
-            ${CMAKE_SOURCE_DIR}/shaders/msac.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/msac.glsl ${CMAKE_SOURCE_DIR}/shaders/ipred.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/ipred_tables.glsl
     COMMENT "Compilation du shader ${s}.comp")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
@@ -71,6 +72,10 @@ if(DAV1D_LIB)
   add_executable(test_recon_itx tests/test_recon_itx.c src/av1_pass1.c)
   target_include_directories(test_recon_itx PRIVATE ${DAV1D_INCLUDES} ${DAV1D_SRC_DIR} ${DAV1D_BUILD_DIR})
   target_link_libraries(test_recon_itx av1gpu ${DAV1D_LIB} Threads::Threads m)
+
+  add_executable(test_ipred tests/test_ipred.c src/av1_pass1.c)
+  target_include_directories(test_ipred PRIVATE ${DAV1D_INCLUDES} ${DAV1D_SRC_DIR} ${DAV1D_BUILD_DIR})
+  target_link_libraries(test_ipred av1gpu ${DAV1D_LIB} Threads::Threads m)
 
   add_executable(test_itx tests/test_itx.c)
   target_link_libraries(test_itx av1gpu ${DAV1D_LIB} Threads::Threads m)
