@@ -120,6 +120,7 @@ typedef struct Av1P1Frame {
     size_t n_op_pool;
     size_t n_ac;              /* taille du tampon AC (entiers) */
     size_t n_mask;            /* taille du tampon de masques de la prédiction composée (entiers) */
+    const void *live[8];      /* images que dav1d garde comme références avant cette trame (éviction de l'atlas) */
     const void *cur_key;      /* identité de l'image dav1d de cette trame (pour les références gardées par le GPU) */
     int n_lr;                 /* segments de restauration : 16 entiers chacun (voir shaders/recon_lr.comp) */
     const int32_t *lr;

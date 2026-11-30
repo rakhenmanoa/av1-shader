@@ -111,6 +111,7 @@ typedef struct Bridge {
         ptrdiff_t dst_stride, src_stride;
         int bw, bh, iw, ih, x, y;
     } emu;
+    const void *live[8];      /* image de chacun des 8 emplacements de référence */
 } Bridge;
 
 extern void (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
@@ -1109,6 +1110,9 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     memcpy(br->fr.refs, br->refs, sizeof(br->refs));
     br->fr.n_pair_err = br->pair_err;
     br->fr.cur_key = f->cur.data[0];
+    memcpy(br->fr.live, br->live, sizeof(br->live));
+    for (int i = 0; i < 8; i++)
+        if (f->frame_hdr->refresh_frame_flags & (1 << i)) br->live[i] = f->cur.data[0];
 
     if (br->flags & AV1P1_CAPTURE) {
         /* la 2e passe CPU de dav1d suit : on capture ses transformées,

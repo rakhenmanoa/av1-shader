@@ -116,6 +116,15 @@ void av1_recon_invalidate(Av1Recon *r, const void *key)
         if (r->slot[i].valid && r->slot[i].key == key) r->slot[i].valid = 0;
 }
 
+/* l'emplacement k contient-il une image que dav1d garde encore comme référence ? */
+static int slot_live(const Av1Recon *r, const Av1P1Frame *fr, int k)
+{
+    if (!r->slot[k].valid) return 0;
+    for (int i = 0; i < 8; i++)
+        if (fr->live[i] && fr->live[i] == r->slot[k].key) return 1;
+    return 0;
+}
+
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y)
 {
     const uint32_t *p = (r->bfin ? r->bfin : &r->bpix)->map;
@@ -280,13 +289,19 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             if (r->slot[k].valid && r->slot[k].key == fr->refs[i].data[0]) s = k;
         if (s < 0) {
             /* absente : l'emplacement le plus ancien (ou libre) qui n'est pas pris par cette trame */
-            for (int k = 0; k < NSLOT; k++) {
-                int busy = 0;
-                for (int j = 0; j < i; j++) busy |= rslot[j] == k;
-                if (busy) continue;
-                if (s < 0 || (!r->slot[k].valid && r->slot[s].valid) ||
-                    (r->slot[k].valid == r->slot[s].valid && r->slot[k].stamp < r->slot[s].stamp))
-                    s = k;
+            for (int pass = 0; pass < 2 && s < 0; pass++)       /* 1re passe : hors images encore vivantes */
+                for (int k = 0; k < NSLOT; k++) {
+                    int busy = 0;
+                    for (int j = 0; j < i; j++) busy |= rslot[j] == k;
+                    if (busy || (pass == 0 && slot_live(r, fr, k))) continue;
+                    if (s < 0 || (!r->slot[k].valid && r->slot[s].valid) ||
+                        (r->slot[k].valid == r->slot[s].valid && r->slot[k].stamp < r->slot[s].stamp))
+                        s = k;
+                }
+            if (getenv("AV1GPU_DEBUG_REFS")) {
+                fprintf(stderr, "ref manquante : trame cur=%p ref %d/%d key=%p ; emplacements :", fr->cur_key, i, fr->n_refs, fr->refs[i].data[0]);
+                for (int k = 0; k < NSLOT; k++) fprintf(stderr, " %p%s", r->slot[k].key, r->slot[k].valid ? "" : "(inv)");
+                fprintf(stderr, "\n");
             }
             r->slot[s].key = fr->refs[i].data[0];
             r->slot[s].valid = 1;
@@ -302,11 +317,17 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     r->st.refs_up = n_up;
     r->st.refs_gpu = fr->n_refs - n_up;
     /* emplacement de la trame courante */
-    int cur_slot = 0;
-    for (int k = 1; k < NSLOT; k++)
-        if ((!r->slot[k].valid && r->slot[cur_slot].valid) ||
-            (r->slot[k].valid == r->slot[cur_slot].valid && r->slot[k].stamp < r->slot[cur_slot].stamp))
-            cur_slot = k;
+    int cur_slot = -1;
+    for (int pass = 0; pass < 2 && cur_slot < 0; pass++)
+        for (int k = 0; k < NSLOT; k++) {
+            int used = 0;
+            for (int i = 0; i < fr->n_refs; i++) used |= rslot[i] == k;
+            if (used || (pass == 0 && slot_live(r, fr, k))) continue;
+            if (cur_slot < 0 || (!r->slot[k].valid && r->slot[cur_slot].valid) ||
+                (r->slot[k].valid == r->slot[cur_slot].valid && r->slot[k].stamp < r->slot[cur_slot].stamp))
+                cur_slot = k;
+        }
+    if (cur_slot < 0) cur_slot = 0;
 
     if (vk_buf_reserve(vk, &r->bmask, (fr->n_mask ? fr->n_mask : 1) * 4) ||
         vk_buf_reserve(vk, &r->blf, (size_t)(fr->n_lf ? fr->n_lf : 1) * 16) ||

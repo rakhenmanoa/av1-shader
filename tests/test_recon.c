@@ -53,6 +53,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     const double t_cb0 = tnow();
     c->frames++;
     c->pair_err = fr->n_pair_err;
+    if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d inter=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, fr->n_unsup, fr->has_inter, (int)fr->n_refs);
     av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
     if (!fr->has_capture && !play) return;
     if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
