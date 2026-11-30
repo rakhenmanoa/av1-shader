@@ -137,7 +137,8 @@ Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
 | 4a    | Fonctions de prédiction intra en GLSL (tous les modes, CFL, palette), vérifiées sur les entrées capturées | ✅ bit-exact |
 | 4b    | Bords construits par le GPU + reconstruction par vagues -> images clés complètes (hors IntraBC) | ✅ bit-exact |
 | 5     | Deblocking + CDEF + loop restoration → **1re image clé décodée** | à faire |
-| 6     | Inter : syntaxe + MC 8-tap, compound, OBMC, warped, refmvs  | à faire     |
+| 6a    | Inter : compensation de mouvement simple (8-tap, bilinéaire), bords écrêtés | ✅ bit-exact |
+| 6b    | Inter : prédiction composée (moyenne, pondérée, masques), inter-intra, OBMC, warped, mise à l'échelle, IntraBC | à faire |
 | 7     | Film grain, superres, sortie vers mpv (dmabuf / Vulkan)     | à faire     |
 | 8     | Optimisation Adreno : regrouper les petits blocs, int16, sous-groupes | à faire |
 
@@ -212,6 +213,30 @@ pixel à celle du GPU. Trois erreurs volontaires (haut-droite jamais
 disponible, dépendance de gauche ignorée, CFL qui n'attend pas son AC) sont
 détectées. Les trames inter et celles qui utilisent IntraBC (qui passe par
 la compensation de mouvement) sont ignorées pour l'instant.
+
+## Inter (étape 6)
+
+Même principe que l'intra : le pont enregistre les appels de dav1d aux
+fonctions de pixels, le GPU les refait. Pour la compensation de mouvement
+simple (`mc.mc[]`, destination = l'image), l'opération porte la référence,
+la position de la source, les sous-pixels et le filtre. L'extension des
+bords de dav1d (`emu_edge` + tampon intermédiaire) est supprimée : le GPU
+écrête les coordonnées dans la référence, ce qui donne les mêmes pixels. Le
+pont suit l'appel `emu_edge` qui précède pour retrouver la position réelle
+dans la référence. Un bloc inter n'a pas de dépendance de pixels dans
+l'image en cours : il est au niveau 1 de la planification, et seuls les
+blocs intra voisins attendent son résultat.
+
+`recon_mc.comp` (un workgroup par bloc) porte `put_8tap_c` et `put_bilin_c` ;
+le filtre vertical d'un 2D recalcule les 8 lignes horizontales par pixel au
+lieu de les mémoriser (plus de calcul, pas de mémoire partagée, même
+résultat). Tout autre appel inter (composée, masques, OBMC, warp, échelle,
+inter-intra) est compté comme « non géré » (`n_unsup`) : `test_recon`
+ignore les trames concernées.
+
+Pour le test, les références du GPU sont les images de dav1d lui-même
+(sans filtres) : chaque trame est vérifiée isolément, sans dépendre de
+l'exactitude des trames précédentes.
 
 ## Choix techniques
 

@@ -44,8 +44,15 @@ typedef struct Av1IpredCap {
 
 /* Une opération de reconstruction, dans l'ordre de décodage de dav1d.
  * Tous les champs sont des int32 (le shader lit la même disposition). */
-enum { AV1_OP_INTRA = 0, AV1_OP_CFL_PRED = 1, AV1_OP_CFL_AC = 2, AV1_OP_PAL = 3, AV1_OP_RESID = 4 };
+enum { AV1_OP_INTRA = 0, AV1_OP_CFL_PRED = 1, AV1_OP_CFL_AC = 2, AV1_OP_PAL = 3, AV1_OP_RESID = 4, AV1_OP_MC = 5 };
 enum { AV1_OPF_LEFT = 1, AV1_OPF_TOP = 2, AV1_OPF_TR = 4, AV1_OPF_BL = 8, AV1_OPF_FEDGE = 16 };
+/* Une image de référence vue par la trame (adresses de dav1d, valables pendant le rappel) */
+typedef struct Av1RefPic {
+    const uint8_t *data[3];
+    ptrdiff_t stride[3];      /* en octets */
+    int w, h;                 /* taille luma */
+} Av1RefPic;
+
 typedef struct Av1Op {
     int32_t kind;          /* AV1_OP_* */
     int32_t plane;         /* 0 = Y, 1 = U, 2 = V (CFL_AC : plan chroma 1) */
@@ -62,6 +69,11 @@ typedef struct Av1Op {
                               tampon AC ; RESID : position dans coefs */
     int32_t aux1;          /* PAL : indices (w*h/2) dans op_pool */
     int32_t aux2;          /* CFL_PRED : numéro de l'opération CFL_AC correspondante */
+    /* MC (prédiction inter simple, directement dans l'image) : mode = filtre 2D de dav1d
+       (0..9, 9 = bilinéaire), angle = mx, a = my (en 1/16 de pixel), b = x et flags = y
+       de la source dans la référence (début du bloc), tile_w4 = numéro de référence,
+       puis position dans le tampon de références (rempli par av1_recon) ; tile_h4 = pas
+       de ce tampon ; aux0, aux1 = taille du plan de référence (écrêtage). */
 } Av1Op;
 
 typedef struct Av1P1Frame {
@@ -94,6 +106,9 @@ typedef struct Av1P1Frame {
     const Av1Op *ops;
     const int32_t *op_pool;
     size_t n_ac;              /* taille du tampon AC (entiers) */
+    long n_unsup;             /* appels de fonctions inter non gérées (trame inutilisable si > 0) */
+    int n_refs;
+    Av1RefPic refs[8];
     long n_pair_err;          /* préparations de bords mal appariées avec leur prédiction (doit être 0) */
     int has_inter;            /* des blocs inter ont été vus (non gérés : MC ignorée) */
 

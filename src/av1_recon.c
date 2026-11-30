@@ -8,11 +8,12 @@
 #include "av1_recon.h"
 #include "recon_pred_spv.h"
 #include "recon_resid_spv.h"
+#include "recon_mc_spv.h"
 
 struct Av1Recon {
     VkCtx *vk;
-    VkPipe pred, resid;
-    VkBuf bops, bpool, bpix, bac, bcoef;
+    VkPipe pred, resid, mc;
+    VkBuf bops, bpool, bpix, bac, bcoef, bref;
     int have_bufs;
     int nplanes;
     int pw[3], ph[3];         /* taille des plans (alignée sur 128) */
@@ -38,7 +39,8 @@ Av1Recon *av1_recon_create(VkCtx *vk)
     if (!r) return NULL;
     r->vk = vk;
     if (vk_pipe_create(vk, &r->pred, recon_pred_spv, sizeof(recon_pred_spv), 4, 48) ||
-        vk_pipe_create(vk, &r->resid, recon_resid_spv, sizeof(recon_resid_spv), 3, 48)) {
+        vk_pipe_create(vk, &r->resid, recon_resid_spv, sizeof(recon_resid_spv), 3, 48) ||
+        vk_pipe_create(vk, &r->mc, recon_mc_spv, sizeof(recon_mc_spv), 3, 48)) {
         free(r);
         return NULL;
     }
@@ -53,6 +55,7 @@ static void free_bufs(Av1Recon *r)
     vk_buf_destroy(r->vk, &r->bpix);
     vk_buf_destroy(r->vk, &r->bac);
     vk_buf_destroy(r->vk, &r->bcoef);
+    vk_buf_destroy(r->vk, &r->bref);
     r->have_bufs = 0;
 }
 
@@ -62,6 +65,7 @@ void av1_recon_destroy(Av1Recon *r)
     free_bufs(r);
     vk_pipe_destroy(r->vk, &r->pred);
     vk_pipe_destroy(r->vk, &r->resid);
+    vk_pipe_destroy(r->vk, &r->mc);
     free(r);
 }
 
@@ -102,6 +106,12 @@ static void map_set(Map *m, int x0, int y0, int x1, int y1, int v)
     for (int y = cy0; y < cy1; y++)
         for (int x = cx0; x < cx1; x++)
             m->v[y * m->cw + x] = v;
+}
+
+/* classe d'exécution : 0 prédictions (une invocation), 1 compensation, 2 résidus */
+static int op_class(int kind)
+{
+    return kind == AV1_OP_RESID ? 2 : kind == AV1_OP_MC ? 1 : 0;
 }
 
 int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
@@ -171,9 +181,9 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     for (int p = 0; p < 3; p++) free(maps[p].v);
 
     /* tri par (niveau, prédiction avant résidu) */
-    const int nkeys = 2 * (maxl + 1);
+    const int nkeys = 3 * (maxl + 1);
     uint32_t *start = calloc((size_t)nkeys + 1, 4);
-    for (int i = 0; i < n; i++) start[2 * level[i] + (ops[i].kind == AV1_OP_RESID) + 1]++;
+    for (int i = 0; i < n; i++) start[3 * level[i] + op_class(ops[i].kind) + 1]++;
     for (int k = 0; k < nkeys; k++) start[k + 1] += start[k];
     uint32_t *fill = malloc((size_t)(nkeys + 1) * 4);
     memcpy(fill, start, (size_t)(nkeys + 1) * 4);
@@ -186,7 +196,21 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             if (e > pool_need) pool_need = e;
         }
 
-    if (vk_buf_create(vk, &r->bops, (size_t)(n ? n : 1) * sizeof(Av1Op)) ||
+    /* références : chaque plan copié tel quel (un pixel par entier) */
+    size_t refoff[8][3] = { { 0 } };
+    int refw[8][3] = { { 0 } };
+    size_t ref_total = 4;
+    for (int i = 0; i < fr->n_refs; i++)
+        for (int p = 0; p < r->nplanes; p++) {
+            const int cw = p ? (fr->refs[i].w + ssh) >> ssh : fr->refs[i].w;
+            const int ch = p ? (fr->refs[i].h + ssv) >> ssv : fr->refs[i].h;
+            refoff[i][p] = ref_total;
+            refw[i][p] = cw;
+            ref_total += (size_t)cw * ch;
+        }
+
+    if (vk_buf_create(vk, &r->bref, ref_total * 4) ||
+        vk_buf_create(vk, &r->bops, (size_t)(n ? n : 1) * sizeof(Av1Op)) ||
         vk_buf_create(vk, &r->bpool, pool_need * 4) ||
         vk_buf_create(vk, &r->bpix, total * 4) ||
         vk_buf_create(vk, &r->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
@@ -196,8 +220,29 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     }
     r->have_bufs = 1;
     Av1Op *sorted = r->bops.map;
-    for (int i = 0; i < n; i++)
-        sorted[fill[2 * level[i] + (ops[i].kind == AV1_OP_RESID)]++] = ops[i];
+    for (int i = 0; i < n; i++) {
+        Av1Op *d = &sorted[fill[3 * level[i] + op_class(ops[i].kind)]++];
+        *d = ops[i];
+        if (d->kind == AV1_OP_MC) {
+            d->tile_w4 = (int32_t)refoff[ops[i].tile_w4][d->plane];
+            d->tile_h4 = refw[ops[i].tile_w4][d->plane];
+        }
+    }
+    {
+        uint32_t *rp = r->bref.map;
+        const int bps = fr->seq->hbd ? 2 : 1;
+        for (int i = 0; i < fr->n_refs; i++)
+            for (int p = 0; p < r->nplanes; p++) {
+                const int cw = refw[i][p];
+                const int ch = p ? (fr->refs[i].h + ssv) >> ssv : fr->refs[i].h;
+                for (int y = 0; y < ch; y++) {
+                    const uint8_t *row = fr->refs[i].data[p] + (ptrdiff_t)y * fr->refs[i].stride[p];
+                    uint32_t *o = rp + refoff[i][p] + (size_t)y * cw;
+                    if (bps == 2) for (int x = 0; x < cw; x++) o[x] = ((const uint16_t *)row)[x];
+                    else          for (int x = 0; x < cw; x++) o[x] = row[x];
+                }
+            }
+    }
     if (fr->op_pool) {
         size_t have = pool_need;
         memcpy(r->bpool.map, fr->op_pool, have * 4);
@@ -210,6 +255,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     VkBuf *br_[3] = { &r->bops, &r->bcoef, &r->bpix };
     vk_pipe_bind(vk, &r->pred, bp);
     vk_pipe_bind(vk, &r->resid, br_);
+    VkBuf *bm[3] = { &r->bops, &r->bref, &r->bpix };
+    vk_pipe_bind(vk, &r->mc, bm);
 
     /* étapes : une ou deux par niveau */
     const int bdmax = (1 << (fr->seq->hbd * 2 + 8)) - 1;
@@ -218,27 +265,29 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     PC *pcs = malloc(cap * sizeof(PC));
     r->st.n_levels = maxl;
     for (int l = 1; l <= maxl; l++) {
-        const uint32_t np = start[2 * l + 1] - start[2 * l];
-        const uint32_t nr = start[2 * l + 2] - start[2 * l + 1];
-        if (np > (uint32_t)r->st.max_width) r->st.max_width = (int)np;
-        if (nr + np > (uint32_t)r->st.max_width) r->st.max_width = (int)(nr + np);
+        const uint32_t np = start[3 * l + 1] - start[3 * l];
+        const uint32_t nm = start[3 * l + 2] - start[3 * l + 1];
+        const uint32_t nr = start[3 * l + 3] - start[3 * l + 2];
+        if (np + nm + nr > (uint32_t)r->st.max_width) r->st.max_width = (int)(np + nm + nr);
+        if (ns + 4 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
         if (np) {
-            if (ns >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
-            PC *c = &pcs[ns];
-            *c = (PC){ { bdmax, (int32_t)start[2 * l], (int32_t)np, 0,
-                         r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2], 0, 0 } };
-            steps[ns] = (VkStep){ &r->pred, c, (np + 63) / 64, 1, 1 };
+            pcs[ns] = (PC){ { bdmax, (int32_t)start[3 * l], (int32_t)np, 0,
+                              r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2], 0, 0 } };
+            steps[ns] = (VkStep){ &r->pred, NULL, (np + 63) / 64, 1, 1 };
             ns++;
         }
-        for (uint32_t done = 0; done < nr; done += 65535) {
-            const uint32_t cnt = nr - done < 65535 ? nr - done : 65535;
-            if (ns >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
-            PC *c = &pcs[ns];
-            *c = (PC){ { bdmax, (int32_t)(start[2 * l + 1] + done),
-                         r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
-                         0, 0, 0, 0 } };
-            steps[ns] = (VkStep){ &r->resid, c, cnt, 1, 1 };
-            ns++;
+        for (int cls = 1; cls <= 2; cls++) {
+            const uint32_t cnt_all = cls == 1 ? nm : nr;
+            const uint32_t first = start[3 * l + cls];
+            for (uint32_t done = 0; done < cnt_all; done += 65535) {
+                const uint32_t cnt = cnt_all - done < 65535 ? cnt_all - done : 65535;
+                if (ns + 2 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+                pcs[ns] = (PC){ { bdmax, (int32_t)(first + done),
+                                  r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
+                                  0, 0, 0, 0 } };
+                steps[ns] = (VkStep){ cls == 1 ? &r->mc : &r->resid, NULL, cnt, 1, 1 };
+                ns++;
+            }
         }
     }
     /* les pointeurs de constantes doivent rester valides : pcs ne bouge plus ici */

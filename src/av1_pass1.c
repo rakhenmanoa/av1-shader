@@ -88,6 +88,16 @@ typedef struct Bridge {
     int cur_ac_op, cur_ac_off;
     Pend pend;
     long pair_err;
+
+    /* inter : références vues pendant le parcours, dernier emu_edge, fonctions non gérées */
+    Av1RefPic refs[8];
+    int n_refs;
+    long n_unsup;
+    struct {
+        const void *dst, *src;
+        ptrdiff_t dst_stride, src_stride;
+        int bw, bh, iw, ih, x, y;
+    } emu;
 } Bridge;
 
 extern void (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
@@ -118,7 +128,7 @@ static inline int rd_px_(const void *p, ptrdiff_t idx, int hbd)
 /* Plan et position d'un pointeur de pixel dans l'image courante de dav1d.
  * Les plans sont dans des allocations distinctes : c'est le plan dont le
  * début est le plus proche en dessous du pointeur. */
-static void locate(const Dav1dFrameContext *f, const void *dst, int *plane, int *x, int *y)
+static int locate(const Dav1dFrameContext *f, const void *dst, int *plane, int *x, int *y)
 {
     const int bps = f->seq_hdr->hbd ? 2 : 1;
     const uint8_t *d = dst, *best = NULL;
@@ -127,11 +137,16 @@ static void locate(const Dav1dFrameContext *f, const void *dst, int *plane, int 
         const uint8_t *base = f->cur.data[pl];
         if (base && d >= base && (!best || base > best)) { best = base; bp = pl; }
     }
+    *plane = bp; *x = *y = 0;
+    if (!best) return 0;
     const ptrdiff_t stride = f->cur.stride[bp ? 1 : 0];
-    const ptrdiff_t off = best ? d - best : 0;
-    *plane = bp;
+    const int ah = (f->cur.p.h + 127) & ~127;
+    const int rows = bp && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420 ? ah >> 1 : ah;
+    const ptrdiff_t off = d - best;
+    if (off >= stride * rows) return 0;   /* tampon de travail de dav1d, pas l'image */
     *y = (int)(off / stride);
     *x = (int)((off % stride) / bps);
+    return 1;
 }
 
 static Av1Op *new_op(Bridge *br, int kind)
@@ -189,7 +204,10 @@ static void walk_intra(int m, void *dst, int w, int h, int angle, int mw, int mh
     Bridge *br = g_br;
     Av1Op *o = new_op(br, AV1_OP_INTRA);
     int pl, x, y;
-    locate(br->cur_f, dst, &pl, &x, &y);
+    if (!locate(br->cur_f, dst, &pl, &x, &y)) {   /* prédiction dans un tampon (inter-intra) */
+        br->n_ops--; br->n_unsup++; br->pend.valid = 0;
+        return;
+    }
     o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
     o->mode = m; o->angle = angle; o->a = mw; o->b = mh;
     fill_edge(br, o, x, y);
@@ -200,7 +218,7 @@ static void walk_cflp(int m, void *dst, int w, int h, int alpha)
     Bridge *br = g_br;
     Av1Op *o = new_op(br, AV1_OP_CFL_PRED);
     int pl, x, y;
-    locate(br->cur_f, dst, &pl, &x, &y);
+    if (!locate(br->cur_f, dst, &pl, &x, &y)) { br->n_ops--; br->n_unsup++; br->pend.valid = 0; return; }
     o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
     o->mode = m; o->angle = alpha;
     o->aux0 = br->cur_ac_off; o->aux2 = br->cur_ac_op;
@@ -235,6 +253,98 @@ static void walk_pal(void *dst, const void *pal, const uint8_t *idx, int w, int 
     o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
     o->aux0 = (int32_t)po; o->aux1 = (int32_t)io;
 }
+
+/* ---- inter : compensation de mouvement simple ------------------------------ */
+
+static void walk_unsup(void) { g_br->n_unsup++; }
+
+static int ref_id(Bridge *br, const Dav1dFrameContext *f, int slot)
+{
+    const Dav1dThreadPicture *rp = &f->refp[slot];
+    for (int i = 0; i < br->n_refs; i++)
+        if (br->refs[i].data[0] == rp->p.data[0]) return i;
+    if (br->n_refs >= 8) return -1;
+    Av1RefPic *r = &br->refs[br->n_refs];
+    for (int p = 0; p < 3; p++) {
+        r->data[p] = rp->p.data[p];
+        r->stride[p] = rp->p.stride[p ? 1 : 0];
+    }
+    r->w = rp->p.p.w;
+    r->h = rp->p.p.h;
+    return br->n_refs++;
+}
+
+/* Retrouve la référence (et la position) que désigne un pointeur de source */
+static int find_src(Bridge *br, const Dav1dFrameContext *f, int pl, const uint8_t *src,
+                    int *id, int *sx, int *sy)
+{
+    const int bps = f->seq_hdr->hbd ? 2 : 1;
+    const int ssh = pl && f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444;
+    const int ssv = pl && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
+    for (int slot = 0; slot < 7; slot++) {
+        const Dav1dThreadPicture *rp = &f->refp[slot];
+        const uint8_t *base = rp->p.data[pl];
+        if (!base || base == f->cur.data[pl]) continue;
+        const ptrdiff_t stride = rp->p.stride[pl ? 1 : 0];
+        const int rows = (((rp->p.p.h + 127) & ~127) >> ssv);
+        if (src >= base && src - base < stride * rows) {
+            *id = ref_id(br, f, slot);
+            *sy = (int)((src - base) / stride);
+            *sx = (int)(((src - base) % stride) / bps);
+            (void)ssh;
+            return *id >= 0;
+        }
+    }
+    return 0;
+}
+
+static void walk_emu(intptr_t bw, intptr_t bh, intptr_t iw, intptr_t ih, intptr_t x, intptr_t y,
+                     void *dst, ptrdiff_t dst_stride, const void *src, ptrdiff_t src_stride)
+{
+    Bridge *br = g_br;
+    br->emu.dst = dst; br->emu.src = src;
+    br->emu.dst_stride = dst_stride; br->emu.src_stride = src_stride;
+    br->emu.bw = (int)bw; br->emu.bh = (int)bh; br->emu.iw = (int)iw; br->emu.ih = (int)ih;
+    br->emu.x = (int)x; br->emu.y = (int)y;
+}
+
+static void walk_mc(int f2d, void *dst, const void *src, int w, int h, int mx, int my)
+{
+    Bridge *br = g_br;
+    const Dav1dFrameContext *f = br->cur_f;
+    const int bps = f->seq_hdr->hbd ? 2 : 1;
+    int pl, x, y, id, sx, sy, cw, ch;
+    if (!locate(f, dst, &pl, &x, &y)) { br->n_unsup++; return; }   /* compound, OBMC... */
+    const int ssh = pl && f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444;
+    const int ssv = pl && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
+    const uint8_t *sp = src, *eb = br->emu.dst;
+    const int in_emu = eb && sp >= eb && sp - eb < br->emu.dst_stride * br->emu.bh;
+    if (in_emu) {
+        /* source dans le tampon d'extension de bords : position dans la référence */
+        const ptrdiff_t off = sp - eb;
+        const int ex = (int)((off % br->emu.dst_stride) / bps), ey = (int)(off / br->emu.dst_stride);
+        int dummy_x, dummy_y;
+        if (!find_src(br, f, pl, br->emu.src, &id, &dummy_x, &dummy_y)) { br->n_unsup++; return; }
+        sx = br->emu.x + ex;
+        sy = br->emu.y + ey;
+        cw = br->emu.iw;
+        ch = br->emu.ih;
+    } else {
+        if (!find_src(br, f, pl, sp, &id, &sx, &sy)) { br->n_unsup++; return; }
+        cw = (br->refs[id].w + ssh) >> ssh;
+        ch = (br->refs[id].h + ssv) >> ssv;
+    }
+    Av1Op *o = new_op(br, AV1_OP_MC);
+    o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
+    o->mode = f2d; o->angle = mx; o->a = my;
+    o->b = sx; o->flags = sy;
+    o->tile_w4 = id;           /* numéro de référence ; remplacé par la position dans le tampon */
+    o->aux0 = cw; o->aux1 = ch;
+}
+
+#define WALK_MC(k) static void walk_mc_##k(void *d, ptrdiff_t ds, const void *s, ptrdiff_t ss, \
+    int w, int h, int mx, int my, int b) { walk_mc(k, d, s, w, h, mx, my); }
+WALK_MC(0) WALK_MC(1) WALK_MC(2) WALK_MC(3) WALK_MC(4) WALK_MC(5) WALK_MC(6) WALK_MC(7) WALK_MC(8) WALK_MC(9)
 
 #define WALK_INTRA(m) static void walk_intra_##m(void *d, ptrdiff_t s, const void *t, int w, \
     int h, int a, int mw, int mh, int b) { walk_intra(m, d, w, h, a, mw, mh); }
@@ -509,6 +619,29 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
     for (int m = 0; m < 3; m++) SETFN(w->ipred.cfl_ac[m], WA[m]);
     SETFN(w->ipred.pal_pred, walk_pal_fn);
 
+    /* inter : seule la compensation de mouvement simple est gérée */
+    static void (*const WM[10])(void) = {
+        (void (*)(void))walk_mc_0, (void (*)(void))walk_mc_1, (void (*)(void))walk_mc_2,
+        (void (*)(void))walk_mc_3, (void (*)(void))walk_mc_4, (void (*)(void))walk_mc_5,
+        (void (*)(void))walk_mc_6, (void (*)(void))walk_mc_7, (void (*)(void))walk_mc_8,
+        (void (*)(void))walk_mc_9 };
+    for (int i = 0; i < N_2D_FILTERS; i++) {
+        SETFN(w->mc.mc[i], WM[i]);
+        SETFN(w->mc.mc_scaled[i], walk_unsup);
+        SETFN(w->mc.mct[i], walk_unsup);
+        SETFN(w->mc.mct_scaled[i], walk_unsup);
+    }
+    SETFN(w->mc.avg, walk_unsup);
+    SETFN(w->mc.w_avg, walk_unsup);
+    SETFN(w->mc.mask, walk_unsup);
+    for (int i = 0; i < 3; i++) SETFN(w->mc.w_mask[i], walk_unsup);
+    SETFN(w->mc.blend, walk_unsup);
+    SETFN(w->mc.blend_v, walk_unsup);
+    SETFN(w->mc.blend_h, walk_unsup);
+    SETFN(w->mc.warp8x8, walk_unsup);
+    SETFN(w->mc.warp8x8t, walk_unsup);
+    SETFN(w->mc.emu_edge, walk_emu);
+
     /* référence sans filtres : la 2e passe de dav1d ne filtre rien */
     if (br->flags & AV1P1_NO_FILTERS) {
         for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) NOOP_ONE(cd->lf.loop_filter_sb[i][j]);
@@ -604,6 +737,9 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->cur_ac_op = -1;
     br->cur_ac_off = 0;
     br->pend.valid = 0;
+    br->n_unsup = 0;
+    br->n_refs = 0;
+    memset(&br->emu, 0, sizeof(br->emu));
     br->cur_f = f;
     f->dsp = &br->walk_dsp[hbd];
     dav1d_av1gpu_edge_hook = edge_hook;
@@ -615,7 +751,10 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr.ops = br->ops;
     br->fr.op_pool = br->opool;
     br->fr.n_ac = br->ac_n;
-    br->fr.has_inter = (f->frame_hdr->frame_type & 1) || f->frame_hdr->allow_intrabc;
+    br->fr.has_inter = f->frame_hdr->allow_intrabc;
+    br->fr.n_unsup = br->n_unsup;
+    br->fr.n_refs = br->n_refs;
+    memcpy(br->fr.refs, br->refs, sizeof(br->refs));
     br->fr.n_pair_err = br->pair_err;
 
     if (br->flags & AV1P1_CAPTURE) {

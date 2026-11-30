@@ -1,0 +1,120 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/*
+ * av1gpu — compensation de mouvement (prédiction inter simple, sans mise à
+ * l'échelle) d'un bloc : portage de put_8tap_c et put_bilin_c de
+ * dav1d/src/mc_tmpl.c (BSD-2).
+ *
+ * Un workgroup = une opération (kind AV1_OP_MC), 64 invocations qui se
+ * partagent les pixels. L'extension des bords (emu_edge) de dav1d est
+ * remplacée par un écrêtage des coordonnées dans l'image de référence, ce
+ * qui donne les mêmes pixels. Le filtre vertical d'un 2D recalcule les
+ * 8 lignes horizontales par pixel au lieu de les garder (plus de calcul,
+ * pas de mémoire partagée, même résultat).
+ */
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint refpix[]; };
+layout(std430, set = 0, binding = 2) buffer Pix { uint pix[]; };
+
+layout(push_constant) uniform PC {
+    int bitdepth_max;
+    uint base;
+    int poff0, poff1, poff2;
+    int pst0, pst1, pst2;
+    int pad0, pad1, pad2, pad3;
+} pc;
+
+#include "mc_tables.glsl"
+
+int g_ro, g_rs, g_cw, g_ch, g_sx, g_sy;
+
+int S(int x, int y)
+{
+    return int(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_rs + clamp(g_sx + x, 0, g_cw - 1)]);
+}
+
+int clip_px(int v) { return clamp(v, 0, pc.bitdepth_max); }
+
+// type de filtre horizontal / vertical selon l'énumération FILTER_2D de dav1d
+const int F2D_H[9] = int[](0, 0, 0, 2, 2, 2, 1, 1, 1);
+const int F2D_V[9] = int[](0, 1, 2, 0, 1, 2, 0, 1, 2);
+
+int filter_base(int type, int m, int small)
+{
+    int t = small != 0 ? 3 + (type & 1) : type & 3;
+    return (t * 15 + (m - 1)) * 8;
+}
+
+// filtre horizontal d'une ligne (arrondi de 6 - ib bits)
+int hfilt(int x, int y, int fb, int sh)
+{
+    int s = 0;
+    for (int k = 0; k < 8; k++) s += SUBPEL[fb + k] * S(x + k - 3, y);
+    return (s + ((1 << sh) >> 1)) >> sh;
+}
+
+void main()
+{
+    int o = int(pc.base + gl_WorkGroupID.x) * 16;
+    int plane = opv[o + 1];
+    int x0 = opv[o + 2], y0 = opv[o + 3], w = opv[o + 4], h = opv[o + 5];
+    int f2d = opv[o + 6], mx = opv[o + 7], my = opv[o + 8];
+    g_sx = opv[o + 9];
+    g_sy = opv[o + 10];
+    g_ro = opv[o + 11];
+    g_rs = opv[o + 12];
+    g_cw = opv[o + 13];
+    g_ch = opv[o + 14];
+    int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
+    int po = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;
+    int dst = po + y0 * st + x0;
+
+    int ib = pc.bitdepth_max == 4095 ? 2 : 4;
+    int irnd = 32 + ((1 << (6 - ib)) >> 1);
+
+    for (int i = int(gl_LocalInvocationID.x); i < w * h; i += 64) {
+        int x = i % w, y = i / w;
+        int v;
+        if (f2d == 9) {
+            // bilinéaire
+            if (mx != 0) {
+                if (my != 0) {
+                    int m0 = (16 * S(x, y) + mx * (S(x + 1, y) - S(x, y)) + ((1 << (4 - ib)) >> 1)) >> (4 - ib);
+                    int m1 = (16 * S(x, y + 1) + mx * (S(x + 1, y + 1) - S(x, y + 1)) + ((1 << (4 - ib)) >> 1)) >> (4 - ib);
+                    v = clip_px((16 * m0 + my * (m1 - m0) + ((1 << (4 + ib)) >> 1)) >> (4 + ib));
+                } else {
+                    int px = (16 * S(x, y) + mx * (S(x + 1, y) - S(x, y)) + ((1 << (4 - ib)) >> 1)) >> (4 - ib);
+                    v = clip_px((px + ((1 << ib) >> 1)) >> ib);
+                }
+            } else if (my != 0) {
+                v = clip_px((16 * S(x, y) + my * (S(x, y + 1) - S(x, y)) + 8) >> 4);
+            } else {
+                v = S(x, y);
+            }
+        } else {
+            int th = F2D_H[f2d], tv = F2D_V[f2d];
+            bool fh = mx != 0, fv = my != 0;
+            int hb = fh ? filter_base(th, mx, w > 4 ? 0 : 1) : 0;
+            int vb = fv ? filter_base(tv, my, h > 4 ? 0 : 1) : 0;
+            if (fh && fv) {
+                int s = 0;
+                for (int j = 0; j < 8; j++)
+                    s += SUBPEL[vb + j] * hfilt(x, y + j - 3, hb, 6 - ib);
+                v = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib));
+            } else if (fh) {
+                int s = 0;
+                for (int k = 0; k < 8; k++) s += SUBPEL[hb + k] * S(x + k - 3, y);
+                v = clip_px((s + irnd) >> 6);
+            } else if (fv) {
+                int s = 0;
+                for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * S(x, y + j - 3);
+                v = clip_px((s + 32) >> 6);
+            } else {
+                v = S(x, y);
+            }
+        }
+        pix[dst + y * st + x] = uint(v);
+    }
+}

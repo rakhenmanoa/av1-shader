@@ -35,7 +35,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     c->frames++;
     c->pair_err = fr->n_pair_err;
     if (!fr->has_capture) return;
-    if (fr->has_inter || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
+    if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
         c->skipped++;
         return;
     }
@@ -120,7 +120,7 @@ static int run(Ctx *c, const char *path)
     free(buf);
     ivf_close(&ivf);
     const long bad = c->bad_pix - b0;
-    printf("%-22s %4ld trames, %3ld comparées (%ld inter ou IntraBC, ignorées)  %s\n",
+    printf("%-22s %4ld trames, %3ld comparées (%ld ignorées : inter non géré ou IntraBC)  %s\n",
            strrchr(path, '/') ? strrchr(path, '/') + 1 : path, c->frames - f0, c->compared - c0,
            c->skipped - s0, c->compared == c0 ? "rien à comparer" :
            bad ? "ÉCHEC" : "identiques à dav1d");

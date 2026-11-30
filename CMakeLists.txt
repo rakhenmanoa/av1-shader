@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx test_msac test_ipred recon_pred)
+set(SHADERS itx test_msac test_ipred recon_pred recon_mc)
 set(SPV_HEADERS)
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
@@ -21,7 +21,7 @@ foreach(s ${SHADERS})
             -o ${out} ${CMAKE_SOURCE_DIR}/shaders/${s}.comp
     DEPENDS ${CMAKE_SOURCE_DIR}/shaders/${s}.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl
             ${CMAKE_SOURCE_DIR}/shaders/msac.glsl ${CMAKE_SOURCE_DIR}/shaders/ipred.glsl
-            ${CMAKE_SOURCE_DIR}/shaders/ipred_tables.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/ipred_tables.glsl ${CMAKE_SOURCE_DIR}/shaders/mc_tables.glsl
     COMMENT "Compilation du shader ${s}.comp")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
