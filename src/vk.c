@@ -100,18 +100,18 @@ int vk_init(VkCtx *ctx, int verbose)
     };
     VKCHECK(vkCreateCommandPool(ctx->dev, &cpci, NULL, &ctx->cmdpool));
 
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256 };
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1024 };
     VkDescriptorPoolCreateInfo dpci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-        .maxSets = 64, .poolSizeCount = 1, .pPoolSizes = &ps,
+        .maxSets = 256, .poolSizeCount = 1, .pPoolSizes = &ps,
     };
     VKCHECK(vkCreateDescriptorPool(ctx->dev, &dpci, NULL, &ctx->dpool));
 
     if (has_ts) {
         VkQueryPoolCreateInfo qpci = {
             .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-            .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2,
+            .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * VK_SLOTS,
         };
         if (vkCreateQueryPool(ctx->dev, &qpci, NULL, &ctx->tsq) != VK_SUCCESS)
             ctx->tsq = VK_NULL_HANDLE;
@@ -270,7 +270,7 @@ int vk_pipe_create(VkCtx *ctx, VkPipe *p, const uint32_t *spirv, size_t spirv_by
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool = ctx->dpool, .descriptorSetCount = 1, .pSetLayouts = &p->dsl,
     };
-    VKCHECK(vkAllocateDescriptorSets(ctx->dev, &dsai, &p->set));
+    for (int s = 0; s < VK_SLOTS; s++) VKCHECK(vkAllocateDescriptorSets(ctx->dev, &dsai, &p->sets[s]));
     return 0;
 }
 
@@ -279,11 +279,11 @@ void vk_pipe_bind(VkCtx *ctx, VkPipe *p, VkBuf *const *bufs)
     VkDescriptorBufferInfo bi[16];
     VkWriteDescriptorSet w[16];
     for (uint32_t i = 0; i < p->nbind; i++) {
-        p->bound[i] = bufs[i];
+        p->bounds[ctx->slot][i] = bufs[i];
         bi[i] = (VkDescriptorBufferInfo){ bufs[i]->buf, 0, VK_WHOLE_SIZE };
         w[i] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = p->set, .dstBinding = i, .descriptorCount = 1,
+            .dstSet = p->sets[ctx->slot], .dstBinding = i, .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[i],
         };
     }
@@ -293,7 +293,7 @@ void vk_pipe_bind(VkCtx *ctx, VkPipe *p, VkBuf *const *bufs)
 void vk_pipe_destroy(VkCtx *ctx, VkPipe *p)
 {
     if (!p->pipe) return;
-    vkFreeDescriptorSets(ctx->dev, ctx->dpool, 1, &p->set);
+    vkFreeDescriptorSets(ctx->dev, ctx->dpool, VK_SLOTS, p->sets);
     vkDestroyPipeline(ctx->dev, p->pipe, NULL);
     vkDestroyPipelineLayout(ctx->dev, p->layout, NULL);
     vkDestroyDescriptorSetLayout(ctx->dev, p->dsl, NULL);
@@ -301,31 +301,39 @@ void vk_pipe_destroy(VkCtx *ctx, VkPipe *p)
     memset(p, 0, sizeof(*p));
 }
 
-static double read_ts(VkCtx *ctx)
+static double read_ts(VkCtx *ctx, int s)
 {
     double us = -1;
     if (ctx->tsq) {
         uint64_t ts[2];
-        if (vkGetQueryPoolResults(ctx->dev, ctx->tsq, 0, 2, sizeof(ts), ts, sizeof(ts[0]),
+        if (vkGetQueryPoolResults(ctx->dev, ctx->tsq, 2 * s, 2, sizeof(ts), ts, sizeof(ts[0]),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
             us = (double)(ts[1] - ts[0]) * ctx->ts_period_ns / 1000.0;
     }
     return us;
 }
 
+double vk_wait_slot(VkCtx *ctx, int s)
+{
+    if (!ctx->pend_fence[s]) return 0;
+    vkWaitForFences(ctx->dev, 1, &ctx->pend_fence[s], VK_TRUE, UINT64_MAX);
+    vkDestroyFence(ctx->dev, ctx->pend_fence[s], NULL);
+    vkFreeCommandBuffers(ctx->dev, ctx->cmdpool, 1, &ctx->pend_cb[s]);
+    ctx->pend_fence[s] = VK_NULL_HANDLE;
+    return read_ts(ctx, s);
+}
+
 double vk_finish(VkCtx *ctx)
 {
-    if (!ctx->pend_fence) return 0;
-    vkWaitForFences(ctx->dev, 1, &ctx->pend_fence, VK_TRUE, UINT64_MAX);
-    vkDestroyFence(ctx->dev, ctx->pend_fence, NULL);
-    vkFreeCommandBuffers(ctx->dev, ctx->cmdpool, 1, &ctx->pend_cb);
-    ctx->pend_fence = VK_NULL_HANDLE;
-    return read_ts(ctx);
+    double us = 0;
+    for (int s = 0; s < VK_SLOTS; s++) us += vk_wait_slot(ctx, s);
+    return us;
 }
 
 double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
 {
-    vk_finish(ctx);
+    const int slot = ctx->slot;
+    vk_wait_slot(ctx, slot);
     VkCommandBuffer cb;
     VkCommandBufferAllocateInfo cbai = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -338,13 +346,24 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     vkBeginCommandBuffer(cb, &cbbi);
+    {   /* les séquences précédentes (autre emplacement) doivent être terminées côté GPU */
+        VkMemoryBarrier prev = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        };
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 1, &prev, 0, NULL, 0, NULL);
+    }
 
     /* tampons distincts utilisés par l'ensemble des étapes */
     VkBuf *uniq[64];
     size_t nu = 0;
     for (size_t s = 0; s < nsteps; s++)
         for (uint32_t i = 0; i < steps[s].pipe->nbind; i++) {
-            VkBuf *b = steps[s].pipe->bound[i];
+            VkBuf *b = steps[s].pipe->bounds[slot][i];
             if (!b || !b->stg || b->persist) continue;
             size_t k = 0;
             while (k < nu && uniq[k] != b) k++;
@@ -372,8 +391,8 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
     }
 
     if (ctx->tsq) {
-        vkCmdResetQueryPool(cb, ctx->tsq, 0, 2);
-        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->tsq, 0);
+        vkCmdResetQueryPool(cb, ctx->tsq, 2 * slot, 2);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->tsq, 2 * slot);
     }
     VkMemoryBarrier cc = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -389,7 +408,7 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &cc, 0, NULL, 0, NULL);
         if (p != last) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe);
-            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &p->set, 0, NULL);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &p->sets[slot], 0, NULL);
             last = p;
         }
         if (p->pc_size)
@@ -397,7 +416,7 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         vkCmdDispatch(cb, st->gx, st->gy ? st->gy : 1, st->gz ? st->gz : 1);
     }
     if (ctx->tsq)
-        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx->tsq, 1);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx->tsq, 2 * slot + 1);
     if (ndn) {
         /* VRAM -> transit après le calcul, pour que le CPU lise les résultats */
         VkMemoryBarrier down = {
@@ -428,10 +447,10 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb,
     };
     vkQueueSubmit(ctx->queue, 1, &si, fence);
-    ctx->pend_fence = fence;
-    ctx->pend_cb = cb;
+    ctx->pend_fence[slot] = fence;
+    ctx->pend_cb[slot] = cb;
     if (ctx->async) return 0;
-    return vk_finish(ctx);
+    return vk_wait_slot(ctx, slot);
 }
 
 double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,

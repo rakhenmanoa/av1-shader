@@ -278,12 +278,13 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
         fprintf(stderr, "  trame %ld : ops intra %d cflp %d cfla %d pal %d resid %d ; capture : %d prédictions, %d jobs\n",
                 c->frames - 1, k[0], k[1], k[2], k[3], k[4], fr->n_ipred, fr->n_jobs);
     }
-    flush_pending(c);
     const double t_r0 = tnow();
     if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
     T_rec += tnow() - t_r0;
     const Av1ReconStats *st = av1_recon_stats(c->rec);
     if (async_play) {
+        /* la trame courante part sur le GPU ; on affiche la précédente pendant ce temps */
+        flush_pending(c);
         pend = (Pend){ fr->seq->layout, fr->seq->hbd, fr->width, fr->height, 1 };
     } else {
         c->gpu_us += st->gpu_us;

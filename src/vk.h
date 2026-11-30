@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <vulkan/vulkan.h>
 
+#define VK_SLOTS 2   /* séquences GPU en vol simultanément (mode asynchrone) */
+
 typedef struct VkCtx {
     VkInstance instance;
     VkPhysicalDevice phys;
@@ -18,8 +20,9 @@ typedef struct VkCtx {
     VkPhysicalDeviceProperties props;
     VkQueryPool tsq;
     int async;                 /* vk_run_steps soumet sans attendre ; vk_finish attend */
-    VkFence pend_fence;
-    VkCommandBuffer pend_cb;
+    int slot;                  /* emplacement courant : choisit ensembles de descripteurs et requêtes */
+    VkFence pend_fence[VK_SLOTS];
+    VkCommandBuffer pend_cb[VK_SLOTS];
     float ts_period_ns;
     /* GPU dédié (NVIDIA, AMD...) : les tampons vivent en VRAM et passent par
      * une copie de transit. GPU intégré (Adreno, Intel) : accès direct. */
@@ -43,10 +46,10 @@ typedef struct VkPipe {
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkPipeline pipe;
-    VkDescriptorSet set;
+    VkDescriptorSet sets[VK_SLOTS];   /* un ensemble par emplacement de trame en vol */
     uint32_t nbind;
     uint32_t pc_size;
-    VkBuf *bound[16];
+    VkBuf *bounds[VK_SLOTS][16];
 } VkPipe;
 
 int  vk_init(VkCtx *ctx, int verbose);
@@ -77,6 +80,8 @@ typedef struct VkStep {
 double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps);
 /* attend la séquence soumise en mode asynchrone ; renvoie son temps GPU (µs), 0 si rien */
 double vk_finish(VkCtx *ctx);
+/* attend la séquence de l'emplacement s ; renvoie son temps GPU (µs), 0 si rien */
+double vk_wait_slot(VkCtx *ctx, int s);
 
 double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
                         uint32_t gx, uint32_t gy, uint32_t gz);
