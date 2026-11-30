@@ -65,7 +65,7 @@ target_link_libraries(av1gpu-info av1gpu)
 
 # --- Test bit-exact contre dav1d (optionnel) ----------------------------------
 # cmake -DDAV1D_LIB=/chemin/dav1d/build/src/libdav1d.a ..
-set(DAV1D_LIB "" CACHE FILEPATH "libdav1d.a compilé avec -Denable_asm=false")
+set(DAV1D_LIB "" CACHE FILEPATH "libdav1d.a (de préférence compilé avec -Denable_asm=true, plus rapide)")
 if(DAV1D_LIB)
   find_package(Threads REQUIRED)
   # en-têtes de dav1d : <source>/include et <build>/include (version.h générée)

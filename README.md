@@ -62,7 +62,7 @@ git clone https://code.videolan.org/videolan/dav1d.git
 cd dav1d
 git checkout 114adddfa8b6f783c3deff10fe61b112329f1810
 git apply ../av1-shader/patches/dav1d-av1gpu-pass1.patch
-meson setup build -Denable_asm=false -Ddefault_library=static -Denable_tools=false -Denable_tests=false -Dbitdepths=8,16
+meson setup build -Denable_asm=true -Ddefault_library=static -Denable_tools=false -Denable_tests=false -Dbitdepths=8,16
 ninja -C build
 cd ..
 cmake -S . -B build -G Ninja -DDAV1D_LIB=$PWD/dav1d/build/src/libdav1d.a

@@ -1,0 +1,15 @@
+/home/claude/av1-shader/build_asm/CMakeFiles/shaders.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/av1gpu.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/av1gpu-info.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/av1gpu-pass1.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/test_recon_itx.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/test_ipred.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/av1gpu_recon.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/test_recon.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/test_itx.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/test_parse.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/test_msac.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/bench_msac.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/test.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/edit_cache.dir
+/home/claude/av1-shader/build_asm/CMakeFiles/rebuild_cache.dir
