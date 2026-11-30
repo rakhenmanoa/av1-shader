@@ -24,6 +24,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr);
 void av1_recon_invalidate(Av1Recon *r, const void *key);
 
 /* Pixel (x, y) du plan p de la dernière trame reconstruite */
+const uint32_t *av1_recon_row(const Av1Recon *r, int plane, int y);
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y);
 
 /* Statistiques de la dernière trame */

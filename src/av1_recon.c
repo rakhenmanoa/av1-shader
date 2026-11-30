@@ -122,6 +122,12 @@ uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y)
     return p[r->poff[plane] + (size_t)y * r->pst[plane] + x];
 }
 
+const uint32_t *av1_recon_row(const Av1Recon *r, int plane, int y)
+{
+    const uint32_t *p = (r->bfin ? r->bfin : &r->bpix)->map;
+    return p + r->poff[plane] + (size_t)y * r->pst[plane];
+}
+
 /* ---- niveaux -------------------------------------------------------------- */
 
 typedef struct Map {

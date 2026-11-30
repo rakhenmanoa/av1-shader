@@ -28,6 +28,7 @@ static SDL_Texture *tex;
 static int want_win, win_quit;
 static long win_t0;
 #endif
+static int nocmp;
 static FILE *y4m_out;      /* -o : écrit les trames du GPU en .y4m */
 static long y4m_max = -1, y4m_n;
 static int nodb;   /* -nodb : reconstruction seule, sans déblocage */
@@ -83,8 +84,11 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
         }
         uint8_t *yuv = malloc((size_t)W * H + 2 * (size_t)cw * ch);
         const int sft = hb ? 2 : 0;
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++) yuv[y * W + x] = (uint8_t)(av1_recon_pixel(c->rec, 0, x, y) >> sft);
+        for (int y = 0; y < H; y++) {
+            const uint32_t *src = av1_recon_row(c->rec, 0, y);
+            uint8_t *dst = yuv + (size_t)y * W;
+            for (int x = 0; x < W; x++) dst[x] = (uint8_t)(src[x] >> sft);
+        }
         for (int p = 1; p < 3; p++)
             for (int y = 0; y < ch; y++)
                 for (int x = 0; x < cw; x++) {
@@ -97,6 +101,17 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
         SDL_RenderClear(ren);
         SDL_RenderCopy(ren, tex, NULL, NULL);
         SDL_RenderPresent(ren);
+        {
+            static int nf; static Uint32 tl;
+            const Uint32 now = SDL_GetTicks();
+            if (!tl) tl = now;
+            if (++nf == 30) {
+                char ti[64];
+                snprintf(ti, sizeof ti, "av1gpu - %.1f images/s", 30000.0 / (now - tl + 1));
+                SDL_SetWindowTitle(win, ti);
+                nf = 0; tl = now;
+            }
+        }
         SDL_Event ev;
         while (SDL_PollEvent(&ev))
             if (ev.type == SDL_QUIT || (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)) win_quit = 1;
@@ -136,6 +151,7 @@ nowin:;
     c->plan_us += st->plan_us;
     if (st->max_width > c->max_width) c->max_width = st->max_width;
 
+    if (nocmp) return;
     const int layout = fr->seq->layout;
     const int ssh = layout != DAV1D_PIXEL_LAYOUT_I444, ssv = layout == DAV1D_PIXEL_LAYOUT_I420;
     const int np = layout == DAV1D_PIXEL_LAYOUT_I400 ? 1 : 3;
@@ -216,6 +232,7 @@ int main(int argc, char **argv)
     while (first < argc && argv[first][0] == '-') {
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
+        else if (!strcmp(argv[first], "-nocmp")) nocmp = 1;
         else if (!strcmp(argv[first], "-w")) {
 #ifdef AV1GPU_SDL
             want_win = 1;
