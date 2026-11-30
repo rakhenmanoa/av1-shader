@@ -229,6 +229,10 @@ static int run(Ctx *c, const char *path)
     free(buf);
     ivf_close(&ivf);
     const long bad = c->bad_pix - b0;
+    if (nocmp)
+        printf("%-22s %4ld trames décodées par le GPU, aucune comparaison avec dav1d%s\n",
+               strrchr(path, '/') ? strrchr(path, '/') + 1 : path, c->compared - c0, play ? " (mode lecture)" : "");
+    else
     printf("%-22s %4ld trames, %3ld comparées (%ld ignorées : inter non géré ou IntraBC)  %s\n",
            strrchr(path, '/') ? strrchr(path, '/') + 1 : path, c->frames - f0, c->compared - c0,
            c->skipped - s0, c->compared == c0 ? "rien à comparer" :
@@ -284,6 +288,8 @@ int main(int argc, char **argv)
                "intra en tampon %ld, autre %ld, IntraBC %ld\n",
                c.unsup[1], c.unsup[2], c.unsup[3], c.unsup[4], c.unsup[5], c.unsup[0], c.unsup[7]);
     if (c.pair_err) printf("ATTENTION : %ld bords mal appariés\n", c.pair_err);
+    if (nocmp) printf("RÉSULTAT : non vérifié (comparaison désactivée)\n");
+    else
     printf(bad || c.pair_err ? "RÉSULTAT : %ld pixels différents dans %ld trames\n"
                 : "RÉSULTAT : bit-exact (%ld pixel différent dans %ld trames)\n", c.bad_pix, c.bad_frames);
     if (y4m_out) { fclose(y4m_out); printf("%ld trames écrites en y4m\n", y4m_n); }
