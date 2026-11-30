@@ -44,7 +44,7 @@ cmake_ninja_workdir = /home/claude/av1-shader/build_asm/
 #############################################
 # Utility command for shaders
 
-build shaders: phony CMakeFiles/shaders bench_msac_g_spv.h bench_msac_s_spv.h itx_spv.h recon_cdef_spv.h recon_comp_spv.h recon_copy_spv.h recon_lf_spv.h recon_lr_spv.h recon_mc_spv.h recon_pred_spv.h recon_refcopy_spv.h recon_resid_spv.h test_ipred_spv.h test_msac_spv.h
+build shaders: phony CMakeFiles/shaders bench_msac_g_spv.h bench_msac_s_spv.h itx_spv.h recon_cdef_spv.h recon_comp_spv.h recon_copy_spv.h recon_lf_spv.h recon_lr_spv.h recon_mc_spv.h recon_out8_spv.h recon_pred_spv.h recon_refcopy_spv.h recon_resid_spv.h test_ipred_spv.h test_msac_spv.h
 
 # =============================================================================
 # Object build statements for STATIC_LIBRARY target av1gpu
@@ -496,7 +496,7 @@ build rebuild_cache: phony CMakeFiles/rebuild_cache.util
 #############################################
 # Phony custom command for CMakeFiles/shaders
 
-build CMakeFiles/shaders | ${cmake_ninja_workdir}CMakeFiles/shaders: phony itx_spv.h test_msac_spv.h test_ipred_spv.h recon_pred_spv.h recon_mc_spv.h recon_comp_spv.h recon_lf_spv.h recon_cdef_spv.h recon_copy_spv.h recon_lr_spv.h recon_refcopy_spv.h recon_resid_spv.h bench_msac_g_spv.h bench_msac_s_spv.h
+build CMakeFiles/shaders | ${cmake_ninja_workdir}CMakeFiles/shaders: phony itx_spv.h test_msac_spv.h test_ipred_spv.h recon_pred_spv.h recon_mc_spv.h recon_comp_spv.h recon_lf_spv.h recon_cdef_spv.h recon_copy_spv.h recon_lr_spv.h recon_refcopy_spv.h recon_out8_spv.h recon_resid_spv.h bench_msac_g_spv.h bench_msac_s_spv.h
 
 
 #############################################
@@ -577,6 +577,15 @@ build recon_lr_spv.h | ${cmake_ninja_workdir}recon_lr_spv.h: CUSTOM_COMMAND /hom
 build recon_mc_spv.h | ${cmake_ninja_workdir}recon_mc_spv.h: CUSTOM_COMMAND /home/claude/av1-shader/shaders/recon_mc.comp /home/claude/av1-shader/shaders/itx_1d.glsl /home/claude/av1-shader/shaders/msac.glsl /home/claude/av1-shader/shaders/ipred.glsl /home/claude/av1-shader/shaders/ipred_tables.glsl /home/claude/av1-shader/shaders/mc_tables.glsl
   COMMAND = cd /home/claude/av1-shader/build_asm && /usr/bin/glslangValidator -V --target-env vulkan1.1 --vn recon_mc_spv -o /home/claude/av1-shader/build_asm/recon_mc_spv.h /home/claude/av1-shader/shaders/recon_mc.comp
   DESC = Compilation du shader recon_mc.comp
+  restat = 1
+
+
+#############################################
+# Custom command for recon_out8_spv.h
+
+build recon_out8_spv.h | ${cmake_ninja_workdir}recon_out8_spv.h: CUSTOM_COMMAND /home/claude/av1-shader/shaders/recon_out8.comp /home/claude/av1-shader/shaders/itx_1d.glsl /home/claude/av1-shader/shaders/msac.glsl /home/claude/av1-shader/shaders/ipred.glsl /home/claude/av1-shader/shaders/ipred_tables.glsl /home/claude/av1-shader/shaders/mc_tables.glsl
+  COMMAND = cd /home/claude/av1-shader/build_asm && /usr/bin/glslangValidator -V --target-env vulkan1.1 --vn recon_out8_spv -o /home/claude/av1-shader/build_asm/recon_out8_spv.h /home/claude/av1-shader/shaders/recon_out8.comp
+  DESC = Compilation du shader recon_out8.comp
   restat = 1
 
 

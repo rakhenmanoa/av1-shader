@@ -71,22 +71,37 @@ static void present(Ctx *c, int lay_, int hb_, int fw, int fh)
             SDL_RenderSetLogicalSize(ren, W, H);
             win_t0 = SDL_GetTicks();
         }
-        uint8_t *yuv = malloc((size_t)W * H + 2 * (size_t)cw * ch);
-        const int sft = hb ? 2 : 0;
-        for (int y = 0; y < H; y++) {
-            const uint32_t *src = av1_recon_row(c->rec, 0, y);
-            uint8_t *dst = yuv + (size_t)y * W;
-            for (int x = 0; x < W; x++) dst[x] = (uint8_t)(src[x] >> sft);
+        int w8, h8;
+        const uint8_t *o8 = av1_recon_out8(c->rec, &w8, &h8);
+        static int chk = -1;
+        if (chk < 0) chk = getenv("AV1GPU_CHECK_OUT8") != NULL;
+        if (o8 && w8 == W && h8 == H && !chk) {     /* déjà converti par le GPU */
+            SDL_UpdateYUVTexture(tex, NULL, o8, W, o8 + (size_t)W * H, cw, o8 + (size_t)W * H + (size_t)cw * ch, cw);
+        } else {
+            uint8_t *yuv = malloc((size_t)W * H + 2 * (size_t)cw * ch);
+            const int sft = hb ? 2 : 0;
+            for (int y = 0; y < H; y++) {
+                const uint32_t *src = av1_recon_row(c->rec, 0, y);
+                uint8_t *dst = yuv + (size_t)y * W;
+                for (int x = 0; x < W; x++) dst[x] = (uint8_t)(src[x] >> sft);
+            }
+            for (int p = 1; p < 3; p++)
+                for (int y = 0; y < ch; y++)
+                    for (int x = 0; x < cw; x++) {
+                        const int sx = sh ? x : 2 * x, sy = sv ? y : 2 * y;
+                        yuv[(size_t)W * H + (size_t)(p - 1) * cw * ch + y * cw + x] =
+                            lay == DAV1D_PIXEL_LAYOUT_I400 ? 128 : (uint8_t)(av1_recon_pixel(c->rec, p, sx, sy) >> sft);
+                    }
+            SDL_UpdateYUVTexture(tex, NULL, yuv, W, yuv + (size_t)W * H, cw, yuv + (size_t)W * H + (size_t)cw * ch, cw);
+            if (chk && o8) {
+                static long bad8, tot8;
+                const size_t nb = (size_t)W * H + 2 * (size_t)cw * ch;
+                for (size_t i = 0; i < nb; i++) bad8 += yuv[i] != o8[i];
+                tot8 += nb;
+                fprintf(stderr, "sortie 8 bits GPU : %ld octets différents sur %ld\n", bad8, tot8);
+            }
+            free(yuv);
         }
-        for (int p = 1; p < 3; p++)
-            for (int y = 0; y < ch; y++)
-                for (int x = 0; x < cw; x++) {
-                    const int sx = sh ? x : 2 * x, sy = sv ? y : 2 * y;
-                    yuv[(size_t)W * H + (size_t)(p - 1) * cw * ch + y * cw + x] =
-                        lay == DAV1D_PIXEL_LAYOUT_I400 ? 128 : (uint8_t)(av1_recon_pixel(c->rec, p, sx, sy) >> sft);
-                }
-        SDL_UpdateYUVTexture(tex, NULL, yuv, W, yuv + (size_t)W * H, cw, yuv + (size_t)W * H + (size_t)cw * ch, cw);
-        free(yuv);
         SDL_RenderClear(ren);
         SDL_RenderCopy(ren, tex, NULL, NULL);
         if (!fast && frame_ms > 0) {          /* cadence de la vidéo */
@@ -415,6 +430,7 @@ int main(int argc, char **argv)
     async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
     av1_recon_set_async(c.rec, async_play);
     q_on = async_play;
+    av1_recon_set_out8(c.rec, play && want_win_any() && !getenv("AV1GPU_CPU_OUT"), y4m_out != NULL || !play || getenv("AV1GPU_CHECK_OUT8") != NULL);
     T_wall0 = tnow();
     for (int i = first; i < argc; i++) bad += run(&c, argv[i]);
     {

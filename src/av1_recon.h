@@ -29,6 +29,11 @@ const uint32_t *av1_recon_row(const Av1Recon *r, int plane, int y);
  * av1_recon_sync() attend la fin (à appeler avant de lire les pixels) et
  * renvoie le temps GPU (µs). La trame suivante attend d'elle-même la précédente. */
 void av1_recon_set_async(Av1Recon *r, int on);
+/* Sortie d'affichage : le GPU produit aussi l'image en I420 8 bits tassé (Y W*H,
+ * puis U et V W/2*H/2, W et H rendus pairs). Sans keep_full, l'image complète
+ * n'est plus relue (av1_recon_pixel/row deviennent invalides). */
+void av1_recon_set_out8(Av1Recon *r, int on, int keep_full);
+const uint8_t *av1_recon_out8(const Av1Recon *r, int *w, int *h);
 double av1_recon_sync(Av1Recon *r);
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y);
 

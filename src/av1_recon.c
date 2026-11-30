@@ -15,13 +15,16 @@
 #include "recon_copy_spv.h"
 #include "recon_lr_spv.h"
 #include "recon_refcopy_spv.h"
+#include "recon_out8_spv.h"
 
 #define NSLOT 10
 
 struct Av1Recon {
     VkCtx *vk;
-    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr;
-    VkBuf bops, bpool, bpix, bac, bcoef, bref, bmask, blf, bcdef, bpix2, blr, bpix3, bup;
+    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8;
+    VkBuf bops, bpool, bpix, bac, bcoef, bref, bmask, blf, bcdef, bpix2, blr, bpix3, bup, bout8;
+    int want_out8, keep_full;   /* sortie 8 bits pour l'affichage ; garder aussi l'image complète */
+    int o8_w, o8_h;
     int have_bup;
     /* références gardées par le GPU : atlas de NSLOT trames (plans serrés) */
     VkBuf atlas;
@@ -64,7 +67,8 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->copy2, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->copyup, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->refcopy, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
-        vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48)) {
+        vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48) ||
+        vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48)) {
         free(r);
         return NULL;
     }
@@ -105,6 +109,8 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->cdef);
     vk_pipe_destroy(r->vk, &r->copy);
     vk_pipe_destroy(r->vk, &r->copy2);
+    vk_pipe_destroy(r->vk, &r->out8);
+    vk_buf_destroy(r->vk, &r->bout8);
     vk_pipe_destroy(r->vk, &r->lr);
     free(r);
 }
@@ -127,6 +133,13 @@ static int slot_live(const Av1Recon *r, const Av1P1Frame *fr, int k)
 }
 
 void av1_recon_set_async(Av1Recon *r, int on) { r->vk->async = on; }
+void av1_recon_set_out8(Av1Recon *r, int on, int keep_full) { r->want_out8 = on; r->keep_full = keep_full; }
+const uint8_t *av1_recon_out8(const Av1Recon *r, int *w, int *h)
+{
+    if (!r->want_out8 || !r->bout8.map) return NULL;
+    *w = r->o8_w; *h = r->o8_h;
+    return r->bout8.map;
+}
 double av1_recon_sync(Av1Recon *r) { return vk_finish(r->vk); }
 
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y)
@@ -420,7 +433,17 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     if (fr->n_cdef) memcpy(r->bcdef.map, fr->cdef, (size_t)fr->n_cdef * 32);
     VkBuf *cbuf = fr->n_cdef ? &r->bpix2 : &r->bpix;
     r->bfin = fr->n_lr ? &r->bpix3 : cbuf;
-    r->bfin->no_down = 0;
+    r->bfin->no_down = r->want_out8 && !r->keep_full;
+    const int o8w = fr->width & ~1, o8h = fr->height & ~1;
+    const size_t o8words = ((size_t)o8w * o8h * 3 / 2 + 3) / 4;
+    if (r->want_out8) {
+        if (vk_buf_reserve(vk, &r->bout8, o8words * 4)) { free(level); free(start); free(fill); return -1; }
+        r->bout8.no_up = 1;
+        r->bout8.no_down = 0;
+        VkBuf *bo[2] = { r->bfin, &r->bout8 };
+        vk_pipe_bind(vk, &r->out8, bo);
+        r->o8_w = o8w; r->o8_h = o8h;
+    }
     if (fr->n_lr) memcpy(r->blr.map, fr->lr, (size_t)fr->n_lr * 64);
     VkBuf *blrb[4] = { &r->blr, cbuf, &r->bpix, &r->bpix3 };
     vk_pipe_bind(vk, &r->lr, blrb);
@@ -519,11 +542,21 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             ns++;
         }
     }
+    if (ns + 8 >= cap) { cap = ns + 16; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
     /* la trame finale devient une référence de l'atlas */
     for (int p = 0; p < r->nplanes; p++) {
         const int cw = (int)tpcw[p], ch = p ? (fh + ssv) >> ssv : fh;
         pcs[ns] = (PC){ { r->poff[p], r->pst[p], (int32_t)(cur_slot * refsz + tpoff[p]), cw, cw, ch } };
         steps[ns] = (VkStep){ &r->refcopy, NULL, 1024, 1, 1 };
+        ns++;
+    }
+    if (r->want_out8) {
+        const int lay = fr->seq->layout;
+        const int flags = (fr->seq->hbd ? 2 : 0) | (lay == DAV1D_PIXEL_LAYOUT_I400 ? 16 : 0) |
+                          (lay != DAV1D_PIXEL_LAYOUT_I444 ? 32 : 0) | (lay == DAV1D_PIXEL_LAYOUT_I420 ? 64 : 0);
+        pcs[ns] = (PC){ { o8w, o8h, o8w / 2, o8h / 2, r->poff[0], r->poff[1], r->poff[2],
+                          r->pst[0], r->pst[1], r->pst[2], flags, (int32_t)o8words } };
+        steps[ns] = (VkStep){ &r->out8, NULL, 1024, 1, 1 };
         ns++;
     }
     /* les pointeurs de constantes doivent rester valides : pcs ne bouge plus ici */
