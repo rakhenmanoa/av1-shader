@@ -301,8 +301,31 @@ void vk_pipe_destroy(VkCtx *ctx, VkPipe *p)
     memset(p, 0, sizeof(*p));
 }
 
+static double read_ts(VkCtx *ctx)
+{
+    double us = -1;
+    if (ctx->tsq) {
+        uint64_t ts[2];
+        if (vkGetQueryPoolResults(ctx->dev, ctx->tsq, 0, 2, sizeof(ts), ts, sizeof(ts[0]),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
+            us = (double)(ts[1] - ts[0]) * ctx->ts_period_ns / 1000.0;
+    }
+    return us;
+}
+
+double vk_finish(VkCtx *ctx)
+{
+    if (!ctx->pend_fence) return 0;
+    vkWaitForFences(ctx->dev, 1, &ctx->pend_fence, VK_TRUE, UINT64_MAX);
+    vkDestroyFence(ctx->dev, ctx->pend_fence, NULL);
+    vkFreeCommandBuffers(ctx->dev, ctx->cmdpool, 1, &ctx->pend_cb);
+    ctx->pend_fence = VK_NULL_HANDLE;
+    return read_ts(ctx);
+}
+
 double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
 {
+    vk_finish(ctx);
     VkCommandBuffer cb;
     VkCommandBufferAllocateInfo cbai = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -405,18 +428,10 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb,
     };
     vkQueueSubmit(ctx->queue, 1, &si, fence);
-    vkWaitForFences(ctx->dev, 1, &fence, VK_TRUE, UINT64_MAX);
-    vkDestroyFence(ctx->dev, fence, NULL);
-    vkFreeCommandBuffers(ctx->dev, ctx->cmdpool, 1, &cb);
-
-    double us = -1;
-    if (ctx->tsq) {
-        uint64_t ts[2];
-        if (vkGetQueryPoolResults(ctx->dev, ctx->tsq, 0, 2, sizeof(ts), ts, sizeof(ts[0]),
-                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
-            us = (double)(ts[1] - ts[0]) * ctx->ts_period_ns / 1000.0;
-    }
-    return us;
+    ctx->pend_fence = fence;
+    ctx->pend_cb = cb;
+    if (ctx->async) return 0;
+    return vk_finish(ctx);
 }
 
 double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,

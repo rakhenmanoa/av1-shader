@@ -17,6 +17,9 @@ typedef struct VkCtx {
     VkPhysicalDeviceMemoryProperties memprops;
     VkPhysicalDeviceProperties props;
     VkQueryPool tsq;
+    int async;                 /* vk_run_steps soumet sans attendre ; vk_finish attend */
+    VkFence pend_fence;
+    VkCommandBuffer pend_cb;
     float ts_period_ns;
     /* GPU dédié (NVIDIA, AMD...) : les tampons vivent en VRAM et passent par
      * une copie de transit. GPU intégré (Adreno, Intel) : accès direct. */
@@ -72,6 +75,8 @@ typedef struct VkStep {
 /* Enregistre toutes les étapes dans un seul tampon de commandes (barrière entre
  * chaque), envoie les tampons en VRAM avant, les relit après, et attend. */
 double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps);
+/* attend la séquence soumise en mode asynchrone ; renvoie son temps GPU (µs), 0 si rien */
+double vk_finish(VkCtx *ctx);
 
 double vk_dispatch_sync(VkCtx *ctx, VkPipe *p, const void *pc,
                         uint32_t gx, uint32_t gy, uint32_t gz);

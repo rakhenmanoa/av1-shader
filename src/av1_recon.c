@@ -92,6 +92,7 @@ static void free_bufs(Av1Recon *r)
 void av1_recon_destroy(Av1Recon *r)
 {
     if (!r) return;
+    vk_finish(r->vk);
     free_bufs(r);
     if (r->atlas_ok) vk_buf_destroy(r->vk, &r->atlas);
     vk_pipe_destroy(r->vk, &r->copyup);
@@ -124,6 +125,9 @@ static int slot_live(const Av1Recon *r, const Av1P1Frame *fr, int k)
         if (fr->live[i] && fr->live[i] == r->slot[k].key) return 1;
     return 0;
 }
+
+void av1_recon_set_async(Av1Recon *r, int on) { r->vk->async = on; }
+double av1_recon_sync(Av1Recon *r) { return vk_finish(r->vk); }
 
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y)
 {
@@ -179,6 +183,7 @@ static int op_class(int kind)
 int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
 {
     VkCtx *vk = r->vk;
+    vk_finish(vk);       /* tampons et descripteurs encore utilisés par la trame précédente */
     memset(&r->st, 0, sizeof(r->st));
     const double t0 = now_us();
 

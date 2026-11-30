@@ -49,39 +49,14 @@ typedef struct Ctx {
     int verbose;
 } Ctx;
 
-static void on_frame(void *opaque, const Av1P1Frame *fr)
+static void present(Ctx *c, int lay_, int hb_, int fw, int fh)
 {
-    Ctx *c = opaque;
-    const double t_cb0 = tnow();
-    if (T_last_end > 0) T_idle += t_cb0 - T_last_end;
-    c->frames++;
-    c->pair_err = fr->n_pair_err;
-    if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d inter=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, (int)fr->n_unsup, fr->has_inter, (int)fr->n_refs);
-    av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
-    if (!fr->has_capture && !play) return;
-    if (nogpu) { if (getenv("AV1GPU_INFO") && c->frames < 3) fprintf(stderr, "tuiles %dx%d, mise à jour CDF %s, primary_ref %d\n", fr->hdr->tiling.cols, fr->hdr->tiling.rows, fr->hdr->disable_cdf_update ? "désactivée" : "active", fr->hdr->primary_ref_frame); c->compared++; return; }
-    if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
-        c->skipped++;
-        for (int k = 0; k < 8; k++) c->unsup[k] += fr->unsup_kind[k] > 0;
-        if (fr->has_inter) c->unsup[7]++;
-        return;
-    }
-    if (c->verbose) {
-        int k[5] = { 0 };
-        for (int i = 0; i < fr->n_ops; i++) k[fr->ops[i].kind]++;
-        fprintf(stderr, "  trame %ld : ops intra %d cflp %d cfla %d pal %d resid %d ; capture : %d prédictions, %d jobs\n",
-                c->frames - 1, k[0], k[1], k[2], k[3], k[4], fr->n_ipred, fr->n_jobs);
-    }
-    const double t_r0 = tnow();
-    if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
-    T_rec += tnow() - t_r0;
     const double t_d0 = tnow();
-    const Av1ReconStats *st = av1_recon_stats(c->rec);
 #ifdef AV1GPU_SDL
     if (want_win && !win_quit) {
-        const int lay = fr->seq->layout, hb = fr->seq->hbd;
+        const int lay = lay_, hb = hb_;
         const int sh = lay != DAV1D_PIXEL_LAYOUT_I444, sv = lay == DAV1D_PIXEL_LAYOUT_I420;
-        const int W = fr->width & ~1, H = fr->height & ~1, cw = W / 2, ch = H / 2;
+        const int W = fw & ~1, H = fh & ~1, cw = W / 2, ch = H / 2;
         if (!win) {
             if (SDL_Init(SDL_INIT_VIDEO) || !(win = SDL_CreateWindow("av1gpu", SDL_WINDOWPOS_CENTERED,
                     SDL_WINDOWPOS_CENTERED, W > 1280 ? W / 2 : W, W > 1280 ? H / 2 : H, SDL_WINDOW_RESIZABLE)) ||
@@ -133,16 +108,16 @@ nowin:;
 #endif
     T_disp += tnow() - t_d0;
     if (y4m_out && (y4m_max < 0 || y4m_n < y4m_max)) {
-        const int lay = fr->seq->layout, hb = fr->seq->hbd;
+        const int lay = lay_, hb = hb_;
         const int sh = lay != DAV1D_PIXEL_LAYOUT_I444, sv = lay == DAV1D_PIXEL_LAYOUT_I420;
         const int npl = lay == DAV1D_PIXEL_LAYOUT_I400 ? 1 : 3;
         if (!y4m_n)
-            fprintf(y4m_out, "YUV4MPEG2 W%d H%d F30:1 Ip A1:1 C%s%s\n", fr->width, fr->height,
+            fprintf(y4m_out, "YUV4MPEG2 W%d H%d F30:1 Ip A1:1 C%s%s\n", fw, fh,
                     lay == DAV1D_PIXEL_LAYOUT_I400 ? "mono" : lay == DAV1D_PIXEL_LAYOUT_I420 ? "420" :
                     lay == DAV1D_PIXEL_LAYOUT_I422 ? "422" : "444", hb ? "p10" : "");
         fprintf(y4m_out, "FRAME\n");
         for (int p = 0; p < npl; p++) {
-            const int w = p ? (fr->width + sh) >> sh : fr->width, h = p ? (fr->height + sv) >> sv : fr->height;
+            const int w = p ? (fw + sh) >> sh : fw, h = p ? (fh + sv) >> sv : fh;
             uint8_t *buf = malloc((size_t)w * 2);
             for (int y = 0; y < h; y++) {
                 for (int x = 0; x < w; x++) {
@@ -155,12 +130,61 @@ nowin:;
         }
         y4m_n++;
     }
+}
+
+typedef struct Pend { int lay, hb, w, h, valid; } Pend;
+static Pend pend;
+static int async_play;
+/* trame précédente (mode asynchrone) : attendre le GPU puis l'afficher */
+static void flush_pending(Ctx *c)
+{
+    if (!pend.valid) return;
+    pend.valid = 0;
+    const double t0 = tnow();
+    c->gpu_us += av1_recon_sync(c->rec);
+    T_rec += tnow() - t0;
+    present(c, pend.lay, pend.hb, pend.w, pend.h);
+}
+
+static void on_frame(void *opaque, const Av1P1Frame *fr)
+{
+    Ctx *c = opaque;
+    const double t_cb0 = tnow();
+    if (T_last_end > 0) T_idle += t_cb0 - T_last_end;
+    c->frames++;
+    c->pair_err = fr->n_pair_err;
+    if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d inter=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, (int)fr->n_unsup, fr->has_inter, (int)fr->n_refs);
+    av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
+    if (!fr->has_capture && !play) return;
+    if (nogpu) { if (getenv("AV1GPU_INFO") && c->frames < 3) fprintf(stderr, "tuiles %dx%d, mise à jour CDF %s, primary_ref %d\n", fr->hdr->tiling.cols, fr->hdr->tiling.rows, fr->hdr->disable_cdf_update ? "désactivée" : "active", fr->hdr->primary_ref_frame); c->compared++; return; }
+    if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
+        c->skipped++;
+        for (int k = 0; k < 8; k++) c->unsup[k] += fr->unsup_kind[k] > 0;
+        if (fr->has_inter) c->unsup[7]++;
+        return;
+    }
+    if (c->verbose) {
+        int k[5] = { 0 };
+        for (int i = 0; i < fr->n_ops; i++) k[fr->ops[i].kind]++;
+        fprintf(stderr, "  trame %ld : ops intra %d cflp %d cfla %d pal %d resid %d ; capture : %d prédictions, %d jobs\n",
+                c->frames - 1, k[0], k[1], k[2], k[3], k[4], fr->n_ipred, fr->n_jobs);
+    }
+    flush_pending(c);
+    const double t_r0 = tnow();
+    if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
+    T_rec += tnow() - t_r0;
+    const Av1ReconStats *st = av1_recon_stats(c->rec);
+    if (async_play) {
+        pend = (Pend){ fr->seq->layout, fr->seq->hbd, fr->width, fr->height, 1 };
+    } else {
+        c->gpu_us += st->gpu_us;
+        present(c, fr->seq->layout, fr->seq->hbd, fr->width, fr->height);
+    }
     c->compared++;
     n_rgpu += st->refs_gpu; n_rup += st->refs_up;
     n_lrf += fr->n_lr > 0; n_cdf += fr->n_cdef > 0; n_dbf += fr->n_lf > 0;
     c->ops += fr->n_ops;
     c->levels += st->n_levels;
-    c->gpu_us += st->gpu_us;
     c->plan_us += st->plan_us;
     if (st->max_width > c->max_width) c->max_width = st->max_width;
 
@@ -233,6 +257,7 @@ static int run(Ctx *c, const char *path)
     Dav1dPicture pic = { 0 };
     while (dav1d_get_picture(d, &pic) == 0) dav1d_picture_unref(&pic);
     dav1d_close(&d);
+    flush_pending(c);
     free(buf);
     ivf_close(&ivf);
     const long bad = c->bad_pix - b0;
@@ -280,6 +305,8 @@ int main(int argc, char **argv)
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
     int bad = 0;
+    async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
+    av1_recon_set_async(c.rec, async_play);
     T_wall0 = tnow();
     for (int i = first; i < argc; i++) bad += run(&c, argv[i]);
     {
