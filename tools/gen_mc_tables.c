@@ -21,6 +21,15 @@ int main(void)
                 printf("%d%s", dav1d_mc_subpel_filters[t][m][k], t == 5 && m == 14 && k == 7 ? "" : ", ");
             printf("\n");
         }
+    printf(");\n\n");
+    printf("// WARP[idx * 8 + tap], idx 0..192 (dav1d_mc_warp_filter)\n");
+    printf("const int WARP[1544] = int[](\n");
+    for (int i = 0; i < 193; i++) {
+        printf("    ");
+        for (int k = 0; k < 8; k++)
+            printf("%d%s", dav1d_mc_warp_filter[i][k], i == 192 && k == 7 ? "" : ", ");
+        printf("\n");
+    }
     printf(");\n");
     return 0;
 }

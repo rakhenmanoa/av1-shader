@@ -72,6 +72,28 @@ void main()
     int dst = po + y0 * st + x0;
 
     int ib = pc.bitdepth_max == 4095 ? 2 : 4;
+    if (f2d == 10) {
+        // warp 8x8 (warp_affine_8x8_c) : abcd dans e[0..3] ; la ligne
+        // intermédiaire r (0..14) lit la ligne source r - 3
+        int al = opv[o + 16], be = opv[o + 17], ga = opv[o + 18], de = opv[o + 19];
+        for (int i = int(gl_LocalInvocationID.x); i < 64; i += 64) {
+            int x = i & 7, y = i >> 3;
+            int tmy = my + y * de + x * ga;
+            int fy = 64 + ((tmy + 512) >> 10);
+            int s = 0;
+            for (int k = 0; k < 8; k++) {
+                int r = y + k;
+                int tmx = mx + r * be + x * al;
+                int fx = 64 + ((tmx + 512) >> 10);
+                int m = 0;
+                for (int t = 0; t < 8; t++) m += WARP[fx * 8 + t] * S(x + t - 3, r - 3);
+                m = (m + ((1 << (7 - ib)) >> 1)) >> (7 - ib);
+                s += WARP[fy * 8 + k] * m;
+            }
+            pix[dst + y * st + x] = uint(clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib)));
+        }
+        return;
+    }
     int irnd = 32 + ((1 << (6 - ib)) >> 1);
 
     for (int i = int(gl_LocalInvocationID.x); i < w * h; i += 64) {

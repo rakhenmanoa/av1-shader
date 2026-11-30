@@ -369,6 +369,24 @@ static void walk_mc(int f2d, void *dst, const void *src, int w, int h, int mx, i
     o->aux0 = d.cw; o->aux1 = d.ch;
 }
 
+/* warp8x8 : bloc 8x8 ; mode 10, abcd dans e[0..3] ; la source désigne le pixel (dx, dy) */
+static void walk_warp8x8(void *dst, ptrdiff_t ds, const void *src, ptrdiff_t ss,
+                         const int16_t *abcd, int mx, int my, int bdmax)
+{
+    (void)ds; (void)ss; (void)bdmax;
+    Bridge *br = g_br;
+    int pl, x, y;
+    SrcDesc d;
+    if (!locate(br->cur_f, dst, &pl, &x, &y) || !resolve_src(br, src, &d)) { unsup(UK_WARP); return; }
+    Av1Op *o = new_op(br, AV1_OP_MC);
+    o->plane = pl; o->x = x; o->y = y; o->w = 8; o->h = 8;
+    o->mode = 10; o->angle = mx; o->a = my;
+    o->b = d.sx; o->flags = d.sy;
+    o->tile_w4 = d.id;
+    o->aux0 = d.cw; o->aux1 = d.ch;
+    for (int i = 0; i < 4; i++) o->e[i] = abcd[i];
+}
+
 /* ---- prédiction composée : sources « prep » puis combinaison ---------------- */
 
 static void walk_mct(int f2d, void *tmp, const void *src, int w, int h, int mx, int my)
@@ -780,7 +798,7 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
     SETFN(w->mc.blend, walk_unsup_blend);
     SETFN(w->mc.blend_v, walk_unsup_blend_dir);
     SETFN(w->mc.blend_h, walk_unsup_blend_dir);
-    SETFN(w->mc.warp8x8, walk_unsup_warp);
+    SETFN(w->mc.warp8x8, walk_warp8x8);
     SETFN(w->mc.warp8x8t, walk_unsup_warp);
     SETFN(w->mc.emu_edge, walk_emu);
 

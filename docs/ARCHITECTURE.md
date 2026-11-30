@@ -139,7 +139,7 @@ Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
 | 5     | Deblocking + CDEF + loop restoration → **1re image clé décodée** | à faire |
 | 6a    | Inter : compensation de mouvement simple (8-tap, bilinéaire), bords écrêtés | ✅ bit-exact |
 | 6b    | Inter : prédiction composée (moyenne, pondérée, masques wedge/segmentation) | ✅ |
-| 6c    | Inter : inter-intra, OBMC, warped, mise à l'échelle, IntraBC | à faire |
+| 6c    | Inter : warp 8x8 (put) ✅ ; reste warp prep (composé), inter-intra, OBMC, mise à l'échelle, IntraBC | en cours |
 | 7     | Film grain, superres, sortie vers mpv (dmabuf / Vulkan)     | à faire     |
 | 8     | Optimisation Adreno : regrouper les petits blocs, int16, sous-groupes | à faire |
 
