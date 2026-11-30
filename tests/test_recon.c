@@ -28,7 +28,7 @@ static SDL_Texture *tex;
 static int want_win, win_quit;
 static long win_t0;
 #endif
-static int nocmp;
+static int nocmp, play;
 #include <time.h>
 static double T_wall0, T_cb, T_rec, T_disp, T_cmp;
 static double tnow(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return s.tv_sec * 1e3 + s.tv_nsec / 1e6; }
@@ -54,7 +54,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     c->frames++;
     c->pair_err = fr->n_pair_err;
     av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
-    if (!fr->has_capture) return;
+    if (!fr->has_capture && !play) return;
     if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
         c->skipped++;
         for (int k = 0; k < 8; k++) c->unsup[k] += fr->unsup_kind[k] > 0;
@@ -159,7 +159,7 @@ nowin:;
     c->plan_us += st->plan_us;
     if (st->max_width > c->max_width) c->max_width = st->max_width;
 
-    if (nocmp) { T_cb += tnow() - t_cb0; return; }
+    if (nocmp || play) { T_cb += tnow() - t_cb0; return; }
     const double t_c0 = tnow();
     const int layout = fr->seq->layout;
     const int ssh = layout != DAV1D_PIXEL_LAYOUT_I444, ssv = layout == DAV1D_PIXEL_LAYOUT_I420;
@@ -206,7 +206,7 @@ static int run(Ctx *c, const char *path)
     s.max_frame_delay = 1;
     s.logger.callback = NULL;
     Dav1dContext *d;
-    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, AV1P1_CAPTURE | AV1P1_NO_FILTERS | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF | AV1P1_LR))) {
+    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, (play ? 0 : AV1P1_CAPTURE | AV1P1_NO_FILTERS) | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF | AV1P1_LR))) {
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
         return 1;
     }
@@ -244,6 +244,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
         else if (!strcmp(argv[first], "-nocmp")) nocmp = 1;
+        else if (!strcmp(argv[first], "-play")) play = nocmp = 1;
         else if (!strcmp(argv[first], "-w")) {
 #ifdef AV1GPU_SDL
             want_win = 1;

@@ -1099,6 +1099,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr.n_refs = br->n_refs;
     memcpy(br->fr.refs, br->refs, sizeof(br->refs));
     br->fr.n_pair_err = br->pair_err;
+    br->fr.cur_key = f->cur.data[0];
 
     if (br->flags & AV1P1_CAPTURE) {
         /* la 2e passe CPU de dav1d suit : on capture ses transformées,
