@@ -28,7 +28,8 @@ static SDL_Texture *tex;
 static int want_win, win_quit;
 static long win_t0;
 #endif
-static int nocmp, play, nthreads = 1;
+static int nocmp, play, nthreads = 1, fdelay = 0;
+static double T_idle, T_last_end;
 #include <time.h>
 static double T_wall0, T_cb, T_rec, T_disp, T_cmp;
 static double tnow(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return s.tv_sec * 1e3 + s.tv_nsec / 1e6; }
@@ -51,9 +52,10 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
 {
     Ctx *c = opaque;
     const double t_cb0 = tnow();
+    if (T_last_end > 0) T_idle += t_cb0 - T_last_end;
     c->frames++;
     c->pair_err = fr->n_pair_err;
-    if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d inter=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, fr->n_unsup, fr->has_inter, (int)fr->n_refs);
+    if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d inter=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, (int)fr->n_unsup, fr->has_inter, (int)fr->n_refs);
     av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
     if (!fr->has_capture && !play) return;
     if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
@@ -160,7 +162,7 @@ nowin:;
     c->plan_us += st->plan_us;
     if (st->max_width > c->max_width) c->max_width = st->max_width;
 
-    if (nocmp || play) { T_cb += tnow() - t_cb0; return; }
+    if (nocmp || play) { T_last_end = tnow(); T_cb += T_last_end - t_cb0; return; }
     const double t_c0 = tnow();
     const int layout = fr->seq->layout;
     const int ssh = layout != DAV1D_PIXEL_LAYOUT_I444, ssv = layout == DAV1D_PIXEL_LAYOUT_I420;
@@ -194,7 +196,8 @@ nowin:;
     if (bad) c->bad_frames++;
     c->bad_pix += bad;
     T_cmp += tnow() - t_c0;
-    T_cb += tnow() - t_cb0;
+    T_last_end = tnow();
+    T_cb += T_last_end - t_cb0;
 }
 
 static int run(Ctx *c, const char *path)
@@ -204,7 +207,7 @@ static int run(Ctx *c, const char *path)
     Dav1dSettings s;
     dav1d_default_settings(&s);
     s.n_threads = nthreads;
-    s.max_frame_delay = nthreads > 1 ? 0 : 1;
+    s.max_frame_delay = nthreads > 1 ? fdelay : 1;
     s.logger.callback = NULL;
     if (nthreads > 1) fprintf(stderr, "dav1d : %d fils, %d images en parallèle\n", nthreads, dav1d_get_frame_delay(&s));
     Dav1dContext *d;
@@ -250,6 +253,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
         else if (!strcmp(argv[first], "-t") && first + 1 < argc) nthreads = atoi(argv[++first]);
+        else if (!strcmp(argv[first], "-fd") && first + 1 < argc) fdelay = atoi(argv[++first]);
         else if (!strcmp(argv[first], "-nocmp")) nocmp = 1;
         else if (!strcmp(argv[first], "-play")) play = nocmp = 1;
         else if (!strcmp(argv[first], "-w")) {
@@ -268,7 +272,7 @@ int main(int argc, char **argv)
         else break;
         first++;
     }
-    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w] [-t threads (avec -play)] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
+    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w] [-t threads [-fd images_en_vol] (avec -play)] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
     if (vk_init(&c.vk, 1)) return 1;
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
@@ -279,6 +283,7 @@ int main(int argc, char **argv)
         const double wall = tnow() - T_wall0, n = c.compared ? c.compared : 1;
         { const double *q = av1p1_timers();
           printf("Dans le pont (ms/trame) : statistiques %.1f, parcours %.1f, filtres %.1f, build_jobs %.1f, mise à zéro coefs %.1f\n", q[0] / n, q[1] / n, q[2] / n, q[3] / n, q[4] / n); }
+        printf("Consommateur : occupé %.1f ms/trame, en attente de dav1d %.1f ms/trame\n", T_cb / n, T_idle / n);
         printf("Temps par trame (ms) : total %.1f | dav1d (passes 1+2 CPU, hors rappel) %.1f | rappel %.1f dont reconstruction GPU %.1f (planif %.1f, GPU %.1f), affichage %.1f, comparaison %.1f\n",
                wall / n, (wall - T_cb) / n, T_cb / n, T_rec / n, c.plan_us / 1e3 / n, c.gpu_us / 1e3 / n, T_disp / n, T_cmp / n);
     }
