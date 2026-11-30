@@ -31,7 +31,7 @@ static long win_t0;
 static int nogpu, fast;
 static int want_win_any(void);
 static double frame_ms;   /* durée d'une image d'après l'IVF (0 = inconnue) */
-static int nocmp, play, nthreads = 1, fdelay = 0;
+static int nocmp, play, nthreads = 0, fdelay = 0;
 static double T_idle, T_last_end;
 #include <time.h>
 static double T_wall0, T_cb, T_rec, T_disp, T_cmp;
@@ -427,6 +427,7 @@ int main(int argc, char **argv)
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
     int bad = 0;
+    if (nthreads <= 0) { nthreads = play && !nogpu ? 2 : 1; if (nthreads == 2 && !fdelay) fdelay = 2; }
     async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
     av1_recon_set_async(c.rec, async_play);
     q_on = async_play;
