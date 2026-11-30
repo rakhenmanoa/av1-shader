@@ -82,8 +82,8 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
                         }
                     }
                     if (c->verbose && bad == 0)
-                        fprintf(stderr, "  trame %ld : 1re différence plan %d (%d,%d) gpu=%u dav1d=%u\n",
-                                c->frames - 1, p, x, y, av1_recon_pixel(c->rec, p, x, y), ref);
+                        fprintf(stderr, "  trame %ld [cdef %d lf %d] : 1re différence plan %d (%d,%d) gpu=%u dav1d=%u\n",
+                                c->frames - 1, fr->n_cdef, fr->n_lf, p, x, y, av1_recon_pixel(c->rec, p, x, y), ref);
                     bad++;
                 }
             }
@@ -102,7 +102,7 @@ static int run(Ctx *c, const char *path)
     s.max_frame_delay = 1;
     s.logger.callback = NULL;
     Dav1dContext *d;
-    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, AV1P1_CAPTURE | AV1P1_NO_FILTERS | (nodb ? 0 : AV1P1_DEBLOCK))) {
+    if (dav1d_open(&d, &s) || av1p1_attach(d, on_frame, c, AV1P1_CAPTURE | AV1P1_NO_FILTERS | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF))) {
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
         return 1;
     }

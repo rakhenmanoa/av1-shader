@@ -59,6 +59,8 @@ typedef struct Bridge {
     Av1P1Frame fr;
     int32_t *lfe;
     size_t lfe_n, lfe_cap;
+    int32_t *cdefe;
+    size_t cdefe_n, cdefe_cap;
     Av1TxJob *jobs;
     size_t jobs_cap;
     int32_t *coefs;
@@ -434,6 +436,43 @@ LF_FN(walk_lf_hy, 0, 0)
 LF_FN(walk_lf_vy, 1, 0)
 LF_FN(walk_lf_huv, 0, 1)
 LF_FN(walk_lf_vuv, 1, 1)
+
+/* ---- CDEF : chaque appel de dav1d (un bloc) est enregistré ; direction et
+ * variance sont calculées par le GPU, pas par le CPU (pas de pixels ici) ---- */
+
+static int cdef_dir_fake(const void *img, ptrdiff_t stride, unsigned *var, int bd)
+{
+    (void)img; (void)stride; (void)bd;
+    *var = 1u << 30;     /* force maximale : adjust_strength rend la force inchangée */
+    return 0;
+}
+
+static void cdef_rec(int w, int h, void *dst, int pri, int sec, int damping, int edges)
+{
+    Bridge *br = g_br;
+    int pl, x, y;
+    if (!locate(br->cur_f, dst, &pl, &x, &y)) { unsup(UK_OTHER); return; }
+    const Dav1dFrameContext *f = br->cur_f;
+    if (br->cdefe_n + 8 > br->cdefe_cap) {
+        br->cdefe_cap = br->cdefe_cap ? br->cdefe_cap * 2 : 1 << 16;
+        br->cdefe = realloc(br->cdefe, br->cdefe_cap * sizeof(int32_t));
+    }
+    int32_t *e = &br->cdefe[br->cdefe_n];
+    br->cdefe_n += 8;
+    e[0] = x; e[1] = y; e[2] = pl;
+    e[3] = w | (h << 8) | ((f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444) << 16) |
+           ((f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420) << 17) |
+           ((f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I422) << 18);
+    e[4] = pri; e[5] = sec; e[6] = damping; e[7] = edges;
+}
+
+#define CDEF_FN(name, w, h) \
+    static void name(void *dst, ptrdiff_t st, const void *l, const void *t, const void *b, \
+                     int pri, int sec, int dir, int damping, int edges, int bd) \
+    { (void)st; (void)l; (void)t; (void)b; (void)dir; (void)bd; cdef_rec(w, h, dst, pri, sec, damping, edges); }
+CDEF_FN(walk_cdef88, 8, 8)
+CDEF_FN(walk_cdef48, 4, 8)
+CDEF_FN(walk_cdef44, 4, 4)
 
 /* ---- prédiction composée : sources « prep » puis combinaison ---------------- */
 
@@ -849,6 +888,10 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
     SETFN(w->mc.warp8x8, walk_warp8x8);
     SETFN(w->mc.warp8x8t, walk_unsup_warp);
     SETFN(w->mc.emu_edge, walk_emu);
+    SETFN(w->cdef.dir, cdef_dir_fake);
+    SETFN(w->cdef.fb[0], walk_cdef88);
+    SETFN(w->cdef.fb[1], walk_cdef48);
+    SETFN(w->cdef.fb[2], walk_cdef44);
     SETFN(w->lf.loop_filter_sb[0][0], walk_lf_hy);
     SETFN(w->lf.loop_filter_sb[0][1], walk_lf_vy);
     SETFN(w->lf.loop_filter_sb[1][0], walk_lf_huv);
@@ -858,7 +901,7 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
     if (br->flags & AV1P1_NO_FILTERS) {
         if (!(br->flags & AV1P1_DEBLOCK))
             for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) NOOP_ONE(cd->lf.loop_filter_sb[i][j]);
-        NOOP_ARRAY(cd->cdef.fb);
+        if (!(br->flags & AV1P1_CDEF)) NOOP_ARRAY(cd->cdef.fb);
         NOOP_ARRAY(cd->lr.wiener);
         NOOP_ARRAY(cd->lr.sgr);
         NOOP_ONE(cd->mc.resize);
@@ -969,6 +1012,13 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
             f->bd_fn.filter_sbrow_deblock_rows(f, sby);
         }
     }
+    br->cdefe_n = 0;
+    if ((br->flags & AV1P1_CDEF) && f->seq_hdr->cdef) {
+        Dav1dTaskContext *const tc = &f->c->tc[f - f->c->fc];
+        for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_cdef(tc, sby);
+    }
+    br->fr.n_cdef = (int)(br->cdefe_n / 8);
+    br->fr.cdef = br->cdefe;
     br->fr.n_lf = (int)(br->lfe_n / 4);
     br->fr.lf = br->lfe;
     f->dsp = br->saved_dsp;
