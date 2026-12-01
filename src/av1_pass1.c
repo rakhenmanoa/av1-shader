@@ -60,6 +60,12 @@ typedef struct Bridge {
     int32_t *lfe;
     size_t lfe_n, lfe_cap;
     uint8_t *lvb;             /* copie des niveaux de déblocage */
+    /* tables d'adresses de la trame en cours (locate, find_src) */
+    struct { const uint8_t *base, *end; uint32_t stride; int slot, pl, id; } sm[21];
+    int nsm, sm_last;
+    const uint8_t *cbase[3], *cend[3];
+    uint32_t cstride[3];
+    int bps_shift;
     size_t lvb_cap;
     int32_t *lre;
     size_t lre_n, lre_cap;
@@ -154,23 +160,19 @@ static inline int rd_px_(const void *p, ptrdiff_t idx, int hbd)
  * début est le plus proche en dessous du pointeur. */
 static int locate(const Dav1dFrameContext *f, const void *dst, int *plane, int *x, int *y)
 {
-    const int bps = f->seq_hdr->hbd ? 2 : 1;
-    const uint8_t *d = dst, *best = NULL;
-    int bp = 0;
-    for (int pl = 0; pl < 3; pl++) {
-        const uint8_t *base = f->cur.data[pl];
-        if (base && d >= base && (!best || base > best)) { best = base; bp = pl; }
-    }
-    *plane = bp; *x = *y = 0;
-    if (!best) return 0;
-    const ptrdiff_t stride = f->cur.stride[bp ? 1 : 0];
-    const int ah = (f->cur.p.h + 127) & ~127;
-    const int rows = bp && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420 ? ah >> 1 : ah;
-    const ptrdiff_t off = d - best;
-    if (off >= stride * rows) return 0;   /* tampon de travail de dav1d, pas l'image */
-    *y = (int)(off / stride);
-    *x = (int)((off % stride) / bps);
-    return 1;
+    const Bridge *br = g_br;
+    const uint8_t *d = dst;
+    (void)f;
+    for (int pl = 0; pl < 3; pl++)
+        if (d >= br->cbase[pl] && d < br->cend[pl]) {
+            const uint32_t off = (uint32_t)(d - br->cbase[pl]);
+            *plane = pl;
+            *y = (int)(off / br->cstride[pl]);
+            *x = (int)((off - (uint32_t)*y * br->cstride[pl]) >> br->bps_shift);
+            return 1;
+        }
+    *plane = 0; *x = *y = 0;
+    return 0;   /* tampon de travail de dav1d, pas l'image */
 }
 
 static Av1Op *new_op(Bridge *br, int kind)
@@ -302,7 +304,36 @@ static int ref_id(Bridge *br, const Dav1dFrameContext *f, int slot)
 static int find_src(Bridge *br, const Dav1dFrameContext *f, const uint8_t *src,
                     int *id, int *pl_out, int *sx, int *sy)
 {
-    const int bps = f->seq_hdr->hbd ? 2 : 1;
+    int k = br->sm_last;
+    if (!(k < br->nsm && src >= br->sm[k].base && src < br->sm[k].end)) {
+        for (k = 0; k < br->nsm; k++)
+            if (src >= br->sm[k].base && src < br->sm[k].end) break;
+        if (k == br->nsm) return 0;
+        br->sm_last = k;
+    }
+    if (br->sm[k].id == -2) br->sm[k].id = ref_id(br, f, br->sm[k].slot);
+    const uint32_t off = (uint32_t)(src - br->sm[k].base);
+    *id = br->sm[k].id;
+    *pl_out = br->sm[k].pl;
+    *sy = (int)(off / br->sm[k].stride);
+    *sx = (int)((off - (uint32_t)*sy * br->sm[k].stride) >> br->bps_shift);
+    return *id >= 0;
+}
+
+/* tables d'adresses de la trame : plans de l'image courante et des références */
+static void build_addr_maps(Bridge *br, const Dav1dFrameContext *f)
+{
+    br->bps_shift = f->seq_hdr->hbd ? 1 : 0;
+    for (int pl = 0; pl < 3; pl++) {
+        const ptrdiff_t stride = f->cur.stride[pl ? 1 : 0];
+        const int ssv = pl && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
+        const int rows = ((f->cur.p.h + 127) & ~127) >> ssv;
+        br->cbase[pl] = f->cur.data[pl];
+        br->cend[pl] = f->cur.data[pl] ? (const uint8_t *)f->cur.data[pl] + stride * rows : NULL;
+        br->cstride[pl] = (uint32_t)stride;
+    }
+    br->nsm = 0;
+    br->sm_last = 0;
     for (int pl = 0; pl < 3; pl++)
         for (int slot = 0; slot < 7; slot++) {
             const Dav1dThreadPicture *rp = &f->refp[slot];
@@ -311,15 +342,14 @@ static int find_src(Bridge *br, const Dav1dFrameContext *f, const uint8_t *src,
             const ptrdiff_t stride = rp->p.stride[pl ? 1 : 0];
             const int ssv = pl && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
             const int rows = (((rp->p.p.h + 127) & ~127) >> ssv);
-            if (src >= base && src - base < stride * rows) {
-                *id = ref_id(br, f, slot);
-                *pl_out = pl;
-                *sy = (int)((src - base) / stride);
-                *sx = (int)(((src - base) % stride) / bps);
-                return *id >= 0;
-            }
+            br->sm[br->nsm].base = base;
+            br->sm[br->nsm].end = base + stride * rows;
+            br->sm[br->nsm].stride = (uint32_t)stride;
+            br->sm[br->nsm].slot = slot;
+            br->sm[br->nsm].pl = pl;
+            br->sm[br->nsm].id = -2;
+            br->nsm++;
         }
-    return 0;
 }
 
 static void walk_emu(intptr_t bw, intptr_t bh, intptr_t iw, intptr_t ih, intptr_t x, intptr_t y,
@@ -1086,6 +1116,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->mask_n = 0;
     memset(&br->emu, 0, sizeof(br->emu));
     br->cur_f = f;
+    build_addr_maps(br, f);
     f->dsp = &br->walk_dsp[hbd];
     dav1d_av1gpu_edge_hook = edge_hook;
     dav1d_av1gpu_walk(f);
