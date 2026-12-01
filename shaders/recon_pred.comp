@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_GOOGLE_include_directive : require
 /*
  * av1gpu — prédictions de la reconstruction d'une trame entière.
@@ -15,7 +16,7 @@ layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops  { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer Pool { int pool[]; };
-layout(std430, set = 0, binding = 2) buffer Pix { uint pix[]; };
+layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
 layout(std430, set = 0, binding = 3) buffer Ac  { int ac[]; };
 
 layout(push_constant) uniform PC {
@@ -33,11 +34,11 @@ int g_ac;                  // AC de CFL
 int g_pal, g_pidx;         // palette : couleurs et indices dans pool[]
 int g_ysrc, g_ystride;     // CFL : luma
 
-#define IPRED_PUT(x, y, v)  pix[g_dst + (y) * g_stride + (x)] = uint(v)
-#define IPRED_GET(x, y)     int(pix[g_dst + (y) * g_stride + (x)])
+#define IPRED_PUT(x, y, v)  pix[g_dst + (y) * g_stride + (x)] = uint16_t( uint(v))
+#define IPRED_GET(x, y)     int(uint(pix[g_dst + (y) * g_stride + (x)]))
 #define PAL_COLOR(i)        pool[g_pal + (i)]
 #define PAL_IDX_BYTE(i)     pool[g_pidx + (i)]
-#define CFL_Y(x, y)         int(pix[g_ysrc + (y) * g_ystride + (x)])
+#define CFL_Y(x, y)         int(uint(pix[g_ysrc + (y) * g_ystride + (x)]))
 #define AC_SET(i, v)        ac[g_ac + (i)] = (v)
 #define AC_GET(i)           ac[g_ac + (i)]
 
@@ -65,13 +66,13 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
         if (hl) {
             int px_have = min(sz, (h4 - y4) << 2);
             for (int i = 0; i < px_have; i++)
-                E[TL - 1 - i] = int(pix[dst + stride * i - 1]);
+                E[TL - 1 - i] = int(uint(pix[dst + stride * i - 1]));
             if (px_have < sz) {
                 int v = E[TL - px_have];
                 for (int i = px_have; i < sz; i++) E[TL - 1 - i] = v;
             }
         } else {
-            int v = ht ? int(pix[dtop]) : hmid + 1;
+            int v = ht ? int(uint(pix[dtop])) : hmid + 1;
             for (int i = 0; i < sz; i++) E[TL - 1 - i] = v;
         }
         if (need_bl) {
@@ -79,7 +80,7 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
             if (hbl) {
                 int px_have = min(sz, (h4 - y4 - th) << 2);
                 for (int i = 0; i < px_have; i++)
-                    E[TL - sz - 1 - i] = int(pix[dst + (sz + i) * stride - 1]);
+                    E[TL - sz - 1 - i] = int(uint(pix[dst + (sz + i) * stride - 1]));
                 if (px_have < sz) {
                     int v = E[TL - sz - px_have];
                     for (int i = px_have; i < sz; i++) E[TL - sz - 1 - i] = v;
@@ -95,20 +96,20 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
         int sz = tw << 2;
         if (ht) {
             int px_have = min(sz, (w4 - x4) << 2);
-            for (int i = 0; i < px_have; i++) E[TL + 1 + i] = int(pix[dtop + i]);
+            for (int i = 0; i < px_have; i++) E[TL + 1 + i] = int(uint(pix[dtop + i]));
             if (px_have < sz) {
                 int v = E[TL + px_have];
                 for (int i = px_have; i < sz; i++) E[TL + 1 + i] = v;
             }
         } else {
-            int v = hl ? int(pix[dst - 1]) : hmid - 1;
+            int v = hl ? int(uint(pix[dst - 1])) : hmid - 1;
             for (int i = 0; i < sz; i++) E[TL + 1 + i] = v;
         }
         if (need_tr) {
             bool htr = (!ht || x4 + tw >= w4) ? false : tr;
             if (htr) {
                 int px_have = min(sz, (w4 - x4 - tw) << 2);
-                for (int i = 0; i < px_have; i++) E[TL + 1 + sz + i] = int(pix[dtop + sz + i]);
+                for (int i = 0; i < px_have; i++) E[TL + 1 + sz + i] = int(uint(pix[dtop + sz + i]));
                 if (px_have < sz) {
                     int v = E[TL + sz + px_have];
                     for (int i = px_have; i < sz; i++) E[TL + 1 + sz + i] = v;
@@ -122,8 +123,8 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
 
     if (need_tl) {
         int c;
-        if (hl) c = ht ? int(pix[dtop - 1]) : int(pix[dst - 1]);
-        else    c = ht ? int(pix[dtop]) : hmid;
+        if (hl) c = ht ? int(uint(pix[dtop - 1])) : int(uint(pix[dst - 1]));
+        else    c = ht ? int(uint(pix[dtop])) : hmid;
         E[TL] = c;
         if (m == IP_Z2 && tw + th >= 6 && fe)
             E[TL] = ((E[TL - 1] + E[TL + 1]) * 5 + E[TL] * 6 + 8) >> 4;

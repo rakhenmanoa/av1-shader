@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_shader_16bit_storage : require
 /*
  * av1gpu — CDEF : portage de cdef_find_dir_c et cdef_filter_block_c de
  * dav1d/src/cdef_tmpl.c (BSD-2).
@@ -12,8 +13,8 @@
 layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops { int opv[]; };
-layout(std430, set = 0, binding = 1) readonly buffer In  { uint inp[]; };
-layout(std430, set = 0, binding = 2) buffer Out { uint outp[]; };
+layout(std430, set = 0, binding = 1) readonly buffer In  { uint16_t inp[]; };
+layout(std430, set = 0, binding = 2) buffer Out { uint16_t outp[]; };
 
 layout(push_constant) uniform PC {
     int bitdepth_max;
@@ -41,7 +42,7 @@ int constrain(int diff, int threshold, int shift)
 
 int g_ro, g_st;
 
-int px_at(int x, int y) { return int(inp[g_ro + y * g_st + x]); }
+int px_at(int x, int y) { return int(uint(inp[g_ro + y * g_st + x])); }
 
 // cdef_find_dir_c sur le bloc luma 8x8 en (lx, ly)
 void find_dir(int lo, int lst, int lx, int ly, int bm8)
@@ -52,7 +53,7 @@ void find_dir(int lo, int lst, int lx, int ly, int bm8)
     for (int i = 0; i < 11; i++) { a0[i] = 0; a1[i] = 0; a2[i] = 0; a3[i] = 0; }
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 8; x++) {
-            int px = (int(inp[lo + (ly + y) * lst + lx + x]) >> bm8) - 128;
+            int px = (int(uint(inp[lo + (ly + y) * lst + lx + x])) >> bm8) - 128;
             d0[y + x] += px;
             a0[y + (x >> 1)] += px;
             hv0[y] += px;
@@ -141,7 +142,7 @@ void main()
     int i = int(gl_LocalInvocationID.x);
     if (i >= w * h) return;
     int x = i % w, y = i / w;
-    int px = int(inp[g_ro + (by + y) * g_st + bx + x]);
+    int px = int(uint(inp[g_ro + (by + y) * g_st + bx + x]));
     int sum = 0;
     int mn = px, mx = px;
 
@@ -158,7 +159,7 @@ void main()
                 bool ok = (yy >= 0 || (edges & 4) != 0) && (yy < h || (edges & 8) != 0) &&
                           (xx >= 0 || (edges & 1) != 0) && (xx < w || (edges & 2) != 0);
                 if (!ok) continue;
-                int v = int(inp[g_ro + (by + yy) * g_st + bx + xx]);
+                int v = int(uint(inp[g_ro + (by + yy) * g_st + bx + xx]));
                 sum += tapk * constrain(v - px, p, pri_shift);
                 mn = min(v, mn); mx = max(v, mx);
             }
@@ -172,7 +173,7 @@ void main()
                     bool ok = (yy >= 0 || (edges & 4) != 0) && (yy < h || (edges & 8) != 0) &&
                               (xx >= 0 || (edges & 1) != 0) && (xx < w || (edges & 2) != 0);
                     if (!ok) continue;
-                    int v = int(inp[g_ro + (by + yy) * g_st + bx + xx]);
+                    int v = int(uint(inp[g_ro + (by + yy) * g_st + bx + xx]));
                     sum += stap * constrain(v - px, sec, sec_shift);
                     mn = min(v, mn); mx = max(v, mx);
                 }
@@ -181,5 +182,5 @@ void main()
     }
     int r = px + ((sum - (sum < 0 ? 1 : 0) + 8) >> 4);
     if (p != 0 && sec != 0) r = clamp(r, mn, mx);
-    outp[g_ro + (by + y) * g_st + bx + x] = uint(r);
+    outp[g_ro + (by + y) * g_st + bx + x] = uint16_t( uint(r));
 }

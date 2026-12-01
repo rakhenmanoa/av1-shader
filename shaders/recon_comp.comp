@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_GOOGLE_include_directive : require
 /*
  * av1gpu — prédiction inter composée d'un bloc (un plan) : deux
@@ -12,8 +13,8 @@
 layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
-layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint refpix[]; };
-layout(std430, set = 0, binding = 2) buffer Pix { uint pix[]; };
+layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
+layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Pool { int pool[]; };
 layout(std430, set = 0, binding = 4) buffer MaskBuf { int maskbuf[]; };
 
@@ -33,7 +34,7 @@ int g_bw, g_bh;     // taille du bloc (choix des filtres courts)
 
 int S(int x, int y)
 {
-    return int(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_cw + clamp(g_sx + x, 0, g_cw - 1)]);
+    return int(uint(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_cw + clamp(g_sx + x, 0, g_cw - 1)]));
 }
 
 const int F2D_H[9] = int[](0, 0, 0, 2, 2, 2, 1, 1, 1);
@@ -127,7 +128,7 @@ void main()
             int m = min(38 + ((abs(diff) + mask_rnd) >> mask_sh), 64);
             v = (diff * m + b * 64 + (32 << ib) + bias * 64) >> (ib + 6);
         }
-        pix[dst + y * st + x] = uint(clamp(v, 0, bdmax));
+        pix[dst + y * st + x] = uint16_t( uint(clamp(v, 0, bdmax)));
     }
 
     if (mode == 3) {

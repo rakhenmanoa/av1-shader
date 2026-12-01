@@ -66,6 +66,11 @@ Av1Recon *av1_recon_create(VkCtx *vk)
     if (r) r->F = r->rd = &r->fs[0];
     if (!r) return NULL;
     r->vk = vk;
+    if (!vk->has_s16) {
+        fprintf(stderr, "av1_recon : le GPU ne gère pas storageBuffer16BitAccess (pixels 16 bits)\n");
+        free(r);
+        return NULL;
+    }
     if (vk_pipe_create(vk, &r->pred, recon_pred_spv, sizeof(recon_pred_spv), 4, 48) ||
         vk_pipe_create(vk, &r->resid, recon_resid_spv, sizeof(recon_resid_spv), 3, 48) ||
         vk_pipe_create(vk, &r->mc, recon_mc_spv, sizeof(recon_mc_spv), 3, 48) ||
@@ -170,13 +175,13 @@ double av1_recon_sync(Av1Recon *r)
 
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y)
 {
-    const uint32_t *p = (r->rd->bfin ? r->rd->bfin : &r->rd->bpix)->map;
+    const uint16_t *p = (r->rd->bfin ? r->rd->bfin : &r->rd->bpix)->map;
     return p[r->poff[plane] + (size_t)y * r->pst[plane] + x];
 }
 
-const uint32_t *av1_recon_row(const Av1Recon *r, int plane, int y)
+const uint16_t *av1_recon_row(const Av1Recon *r, int plane, int y)
 {
-    const uint32_t *p = (r->rd->bfin ? r->rd->bfin : &r->rd->bpix)->map;
+    const uint16_t *p = (r->rd->bfin ? r->rd->bfin : &r->rd->bpix)->map;
     return p + r->poff[plane] + (size_t)y * r->pst[plane];
 }
 
@@ -311,7 +316,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     /* taille de la réserve : palette et indices, la plus haute position utilisée */
     size_t pool_need = fr->n_op_pool > 4 ? fr->n_op_pool : 4;
 
-    /* références : atlas persistant de NSLOT trames, plans serrés (un pixel par entier).
+    /* références : atlas persistant de NSLOT trames, plans serrés (un pixel sur 16 bits).
      * Une référence déjà reconstruite par le GPU y est retrouvée par l'identité de
      * l'image dav1d ; sinon elle est envoyée depuis la copie de dav1d. */
     const int fw = fr->width, fh = fr->height;
@@ -328,7 +333,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         if (r->atlas_ok) vk_buf_destroy(vk, &r->atlas);
         r->atlas_ok = 0;
         memset(r->slot, 0, sizeof(r->slot));
-        if (vk_buf_create(vk, &r->atlas, (VkDeviceSize)NSLOT * refsz * 4)) {
+        if (vk_buf_create(vk, &r->atlas, (VkDeviceSize)NSLOT * refsz * 2)) {
             free(level); free(start); free(fill);
             return -1;
         }
@@ -388,12 +393,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     if (vk_buf_reserve(vk, &r->F->bmask, (fr->n_mask ? fr->n_mask : 1) * 4) ||
         vk_buf_reserve(vk, &r->F->blf, (size_t)(fr->n_lf ? fr->n_lf : 1) * 16) ||
         vk_buf_reserve(vk, &r->F->bcdef, (size_t)(fr->n_cdef ? fr->n_cdef : 1) * 32) ||
-        vk_buf_reserve(vk, &r->F->bpix2, fr->n_cdef ? total * 4 : 4) ||
+        vk_buf_reserve(vk, &r->F->bpix2, fr->n_cdef ? total * 2 : 4) ||
         vk_buf_reserve(vk, &r->F->blr, (size_t)(fr->n_lr ? fr->n_lr : 1) * 64) ||
-        vk_buf_reserve(vk, &r->F->bpix3, fr->n_lr ? total * 4 : 4) ||
+        vk_buf_reserve(vk, &r->F->bpix3, fr->n_lr ? total * 2 : 4) ||
         vk_buf_reserve(vk, &r->F->bops, (size_t)(n ? n : 1) * sizeof(Av1Op)) ||
         vk_buf_reserve(vk, &r->F->bpool, pool_need * 4) ||
-        vk_buf_reserve(vk, &r->F->bpix, total * 4) ||
+        vk_buf_reserve(vk, &r->F->bpix, total * 2) ||
         vk_buf_reserve(vk, &r->F->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
         vk_buf_reserve(vk, &r->F->bcoef, ((fr->n_coefs ? fr->n_coefs : 1) * (fr->coef_bytes ? fr->coef_bytes : 4) + 7) & ~(size_t)3)) {
         free(level); free(start); free(fill);
@@ -419,13 +424,13 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         }
     }
     if (n_up) {
-        if (vk_buf_reserve(vk, &r->F->bup, (VkDeviceSize)n_up * refsz * 4)) {
+        if (vk_buf_reserve(vk, &r->F->bup, ((VkDeviceSize)n_up * refsz * 2 + 3) & ~(VkDeviceSize)3)) {
             free(level); free(start); free(fill);
             return -1;
         }
         r->F->have_bup = 1;
         r->F->bup.no_down = 1;
-        uint32_t *rp = r->F->bup.map;
+        uint16_t *rp = r->F->bup.map;
         const int bps = fr->seq->hbd ? 2 : 1;
         for (int u = 0; u < n_up; u++) {
             const int i = up_ref[u];
@@ -435,7 +440,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                 const int ch = p ? (fh + ssv) >> ssv : fh;
                 for (int y = 0; y < ch; y++) {
                     const uint8_t *row = fr->refs[i].data[p] + (ptrdiff_t)y * fr->refs[i].stride[p];
-                    uint32_t *o = rp + (size_t)u * refsz + tpoff[p] + (size_t)y * cw;
+                    uint16_t *o = rp + (size_t)u * refsz + tpoff[p] + (size_t)y * cw;
                     if (bps == 2) for (int x = 0; x < cw; x++) o[x] = ((const uint16_t *)row)[x];
                     else          for (int x = 0; x < cw; x++) o[x] = row[x];
                 }
@@ -447,7 +452,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         memcpy(r->F->bpool.map, fr->op_pool, have * 4);
     }
     r->F->bpix.gpu_zero = vk->use_staging;     /* VRAM : mise à zéro par le GPU, rien à envoyer */
-    if (!vk->use_staging) memset(r->F->bpix.map, 0, total * 4);
+    if (!vk->use_staging) memset(r->F->bpix.map, 0, total * 2);
     r->F->bac.gpu_zero = vk->use_staging;
     if (!vk->use_staging) memset(r->F->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
     if (fr->n_coefs) memcpy(r->F->bcoef.map, fr->coefs, fr->n_coefs * (fr->coef_bytes ? fr->coef_bytes : 4));

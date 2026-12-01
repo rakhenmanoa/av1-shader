@@ -262,3 +262,11 @@ en VRAM. Une référence est retrouvée par l'identité de l'image dav1d
 début de flux) elle est envoyée depuis la copie de dav1d. `test_recon` affiche
 combien de références viennent du GPU : la chaîne de trames est ainsi vérifiée de
 bout en bout contre dav1d, et plus trame par trame.
+
+### Pixels en 16 bits
+
+Tous les tampons de pixels du GPU (image de travail, sorties CDEF et LR, atlas de
+références, envois de références) stockent un pixel sur 16 bits
+(`GL_EXT_shader_16bit_storage`, fonctionnalité Vulkan `storageBuffer16BitAccess`,
+exigée). Les shaders lisent `uint(a[i])` et écrivent `a[i] = uint16_t(v)` : les calculs
+restent en 32 bits, seule la mémoire est divisée par deux.

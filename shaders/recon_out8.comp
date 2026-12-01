@@ -1,9 +1,10 @@
 #version 450
+#extension GL_EXT_shader_16bit_storage : require
 /* av1gpu — image finale -> I420 8 bits tassé (4 octets par entier), pour l'affichage.
  * Taille paire W x H ; la chrominance 4:2:2 / 4:4:4 est sous-échantillonnée en 4:2:0
  * (un pixel sur deux), le monochrome reçoit une chrominance neutre. */
 layout(local_size_x = 256) in;
-layout(std430, set = 0, binding = 0) readonly buffer In { uint pix[]; };
+layout(std430, set = 0, binding = 0) readonly buffer In { uint16_t pix[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Out { uint outp[]; };
 layout(push_constant) uniform PC {
     int W, H, cw, ch;
@@ -19,7 +20,7 @@ uint byte_at(uint b)
     const uint WH = uint(pc.W * pc.H), C = uint(pc.cw * pc.ch);
     if (b < WH) {
         const uint y = b / uint(pc.W), x = b - y * uint(pc.W);
-        return min(pix[uint(pc.poff0) + y * uint(pc.pst0) + x] >> sft, 255u);
+        return min(uint(pix[uint(pc.poff0) + y * uint(pc.pst0) + x]) >> sft, 255u);
     }
     b -= WH;
     if (b >= 2u * C) return 0u;
@@ -30,7 +31,7 @@ uint byte_at(uint b)
     const uint sx = (pc.flags & 32) != 0 ? x : 2u * x;
     const uint sy = (pc.flags & 64) != 0 ? y : 2u * y;
     const uint o = v ? uint(pc.poff2) + sy * uint(pc.pst2) : uint(pc.poff1) + sy * uint(pc.pst1);
-    return min(pix[o + sx] >> sft, 255u);
+    return min(uint(pix[o + sx]) >> sft, 255u);
 }
 
 void main()

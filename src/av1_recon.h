@@ -24,7 +24,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr);
 void av1_recon_invalidate(Av1Recon *r, const void *key);
 
 /* Pixel (x, y) du plan p de la dernière trame reconstruite */
-const uint32_t *av1_recon_row(const Av1Recon *r, int plane, int y);
+const uint16_t *av1_recon_row(const Av1Recon *r, int plane, int y);
 /* Mode asynchrone : av1_recon_frame() soumet le travail GPU et rend la main ;
  * av1_recon_sync() attend la fin (à appeler avant de lire les pixels) et
  * renvoie le temps GPU (µs). La trame suivante attend d'elle-même la précédente. */

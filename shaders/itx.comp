@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_GOOGLE_include_directive : require
 /*
  * av1gpu — transformées inverses AV1 (toutes tailles 4x4..64x64, 16 types + WHT)
@@ -19,7 +20,7 @@ layout(local_size_x = 64) in;
 // le résultat est ajouté directement aux pixels de l'image, avec écrêtage.
 layout(std430, set = 0, binding = 0) readonly buffer Ops   { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer Coefs { int coef[]; };
-layout(std430, set = 0, binding = 2) buffer Pix { uint pix[]; };
+layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
 
 layout(push_constant) uniform PC {
     int bitdepth_max;
@@ -60,8 +61,8 @@ int rdcoef(TxBlock b, int i)
     return coef[g];
 }
 #define PUT_RES(row, col, v) \
-    pix[b.dst + (row) * b.stride + (col)] = \
-        uint(clamp(int(pix[b.dst + (row) * b.stride + (col)]) + (v), 0, pc.bitdepth_max))
+    pix[b.dst + (row) * b.stride + (col)] = uint16_t( \
+        uint(clamp(int(uint(pix[b.dst + (row) * b.stride + (col)])) + (v), 0, pc.bitdepth_max)))
 #else
 struct TxBlock {
     uint coef_off;   // position dans coef[] (disposition dav1d : coef[y + x*sh])

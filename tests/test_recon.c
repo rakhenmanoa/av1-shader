@@ -81,7 +81,7 @@ static void present(Ctx *c, int lay_, int hb_, int fw, int fh)
             uint8_t *yuv = malloc((size_t)W * H + 2 * (size_t)cw * ch);
             const int sft = hb ? 2 : 0;
             for (int y = 0; y < H; y++) {
-                const uint32_t *src = av1_recon_row(c->rec, 0, y);
+                const uint16_t *src = av1_recon_row(c->rec, 0, y);
                 uint8_t *dst = yuv + (size_t)y * W;
                 for (int x = 0; x < W; x++) dst[x] = (uint8_t)(src[x] >> sft);
             }

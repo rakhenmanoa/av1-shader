@@ -28,6 +28,7 @@ typedef struct VkCtx {
     /* GPU dédié (NVIDIA, AMD...) : les tampons vivent en VRAM et passent par
      * une copie de transit. GPU intégré (Adreno, Intel) : accès direct. */
     int use_staging;
+    int has_s16;               /* storageBuffer16BitAccess */
 } VkCtx;
 
 typedef struct VkBuf {

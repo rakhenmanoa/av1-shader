@@ -85,8 +85,15 @@ int vk_init(VkCtx *ctx, int verbose)
     VkPhysicalDeviceFeatures feats = { 0 };
     const char *robust = getenv("AV1GPU_ROBUST");
     if (robust && atoi(robust)) feats.robustBufferAccess = VK_TRUE;
+    /* pixels en 16 bits dans les tampons de stockage */
+    VkPhysicalDevice16BitStorageFeatures s16q = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES };
+    VkPhysicalDeviceFeatures2 f2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &s16q };
+    vkGetPhysicalDeviceFeatures2(ctx->phys, &f2);
+    ctx->has_s16 = s16q.storageBuffer16BitAccess;
+    VkPhysicalDevice16BitStorageFeatures s16 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+                                                 .storageBuffer16BitAccess = ctx->has_s16 };
     VkDeviceCreateInfo dci = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &s16,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
         .pEnabledFeatures = &feats,
     };

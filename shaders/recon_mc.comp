@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_GOOGLE_include_directive : require
 /*
  * av1gpu — compensation de mouvement (prédiction inter simple, sans mise à
@@ -15,8 +16,8 @@
 layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
-layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint refpix[]; };
-layout(std430, set = 0, binding = 2) buffer Pix { uint pix[]; };
+layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
+layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
 
 layout(push_constant) uniform PC {
     int bitdepth_max;
@@ -32,7 +33,7 @@ int g_ro, g_rs, g_cw, g_ch, g_sx, g_sy;
 
 int S(int x, int y)
 {
-    return int(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_rs + clamp(g_sx + x, 0, g_cw - 1)]);
+    return int(uint(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_rs + clamp(g_sx + x, 0, g_cw - 1)]));
 }
 
 int clip_px(int v) { return clamp(v, 0, pc.bitdepth_max); }
@@ -90,7 +91,7 @@ void main()
                 m = (m + ((1 << (7 - ib)) >> 1)) >> (7 - ib);
                 s += WARP[fy * 8 + k] * m;
             }
-            pix[dst + y * st + x] = uint(clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib)));
+            pix[dst + y * st + x] = uint16_t( uint(clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib))));
         }
         return;
     }
@@ -137,6 +138,6 @@ void main()
                 v = S(x, y);
             }
         }
-        pix[dst + y * st + x] = uint(v);
+        pix[dst + y * st + x] = uint16_t( uint(v));
     }
 }

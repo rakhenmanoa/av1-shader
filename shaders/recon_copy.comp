@@ -1,12 +1,13 @@
 #version 450
+#extension GL_EXT_shader_16bit_storage : require
 /* av1gpu — copie linéaire d'entiers entre deux tampons (avec décalages) */
 layout(local_size_x = 256) in;
-layout(std430, set = 0, binding = 0) readonly buffer In { uint inp[]; };
-layout(std430, set = 0, binding = 1) buffer Out { uint outp[]; };
+layout(std430, set = 0, binding = 0) readonly buffer In { uint16_t inp[]; };
+layout(std430, set = 0, binding = 1) buffer Out { uint16_t outp[]; };
 layout(push_constant) uniform PC { int n; int src_off; int dst_off; } pc;
 void main()
 {
     uint stride = gl_NumWorkGroups.x * 256u;
     for (uint i = gl_GlobalInvocationID.x; i < uint(pc.n); i += stride)
-        outp[uint(pc.dst_off) + i] = inp[uint(pc.src_off) + i];
+        outp[uint(pc.dst_off) + i] = uint16_t( uint(inp[uint(pc.src_off) + i]));
 }
