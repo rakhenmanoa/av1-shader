@@ -1129,18 +1129,18 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
             f->bd_fn.filter_sbrow_deblock_rows(f, sby);
         }
     }
-    { double tq = p1_now(); p1_t[5] += tq - tm0; tm0 = tq; }
+    { double tq = p1_now(); p1_t[5] += tq - tm0; p1_t[2] += tq - tm0; tm0 = tq; }
     br->cdefe_n = 0;
     if ((br->flags & AV1P1_CDEF) && f->seq_hdr->cdef) {
         Dav1dTaskContext *const tc = dav1d_av1gpu_taskctx(f);
         for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_cdef(tc, sby);
     }
-    { double tq = p1_now(); p1_t[6] += tq - tm0; tm0 = tq; }
+    { double tq = p1_now(); p1_t[6] += tq - tm0; p1_t[2] += tq - tm0; tm0 = tq; }
     br->lre_n = 0;
     if ((br->flags & AV1P1_LR) && f->lf.restore_planes && f->frame_hdr->width[0] == f->frame_hdr->width[1]) {
         for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_lr(f, sby);
     }
-    { double tq = p1_now(); p1_t[7] += tq - tm0; tm0 = tq; if (!p1_nf++ && getenv("AV1GPU_FT")) atexit(p1_ft); }
+    { double tq = p1_now(); p1_t[7] += tq - tm0; p1_t[2] += tq - tm0; tm0 = tq; if (!p1_nf++ && getenv("AV1GPU_FT")) atexit(p1_ft); }
     br->fr.n_lr = (int)(br->lre_n / 16);
     br->fr.lr = br->lre;
     br->fr.n_cdef = (int)(br->cdefe_n / 8);
