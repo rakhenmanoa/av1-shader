@@ -990,15 +990,15 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
         if (compact) {
             /* jusqu'au dernier coefficient non nul (ordre de stockage) */
             br->coefs = grow(br->coefs, &br->coefs_cap, (ncf + cnt) * esz / 4 + 1, 4);
-            int last = 0;
-            if (hbd) {
-                const int32_t *s = r->cf;
-                int32_t *d = br->coefs + ncf;
-                for (int k = 0; k < cnt; k++) { d[k] = s[k]; if (s[k]) last = k + 1; }
-            } else {
-                const int16_t *s = r->cf;
-                int16_t *d = (int16_t *)br->coefs + ncf;
-                for (int k = 0; k < cnt; k++) { d[k] = s[k]; if (s[k]) last = k + 1; }
+            /* dernier non nul : recherche à rebours par mots de 64 bits, puis copie du préfixe */
+            const uint64_t *w = r->cf;
+            int nw = cnt * esz / 8;              /* cnt est un multiple de 16 */
+            while (nw > 0 && !w[nw - 1]) nw--;
+            int last = nw * 8 / esz;
+            if (nw) {
+                const uint8_t *eb = (const uint8_t *)r->cf;
+                while (last > 0 && !(esz == 2 ? ((const int16_t *)eb)[last - 1] : ((const int32_t *)eb)[last - 1])) last--;
+                memcpy((uint8_t *)br->coefs + ncf * esz, r->cf, (size_t)last * esz);
             }
             br->ops[r->op_idx].aux0 = (int32_t)ncf;
             br->ops[r->op_idx].aux1 = last;
