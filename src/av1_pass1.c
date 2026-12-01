@@ -59,6 +59,8 @@ typedef struct Bridge {
     Av1P1Frame fr;
     int32_t *lfe;
     size_t lfe_n, lfe_cap;
+    uint8_t *lvb;             /* copie des niveaux de déblocage */
+    size_t lvb_cap;
     int32_t *lre;
     size_t lre_n, lre_cap;
     int32_t *cdefe;
@@ -395,39 +397,31 @@ static void walk_warp8x8(void *dst, ptrdiff_t ds, const void *src, ptrdiff_t ss,
 
 /* ---- déblocage : chaque appel de dav1d devient une liste d'arêtes de 4 pixels ---- */
 
-static void lf_edge(int x, int y, int pl, int dir, int wd, int L, const Av1FilterLUT *lut)
-{
-    Bridge *br = g_br;
-    if (br->lfe_n + 4 > br->lfe_cap) {
-        br->lfe_cap = br->lfe_cap ? br->lfe_cap * 2 : 1 << 16;
-        br->lfe = realloc(br->lfe, br->lfe_cap * sizeof(int32_t));
-    }
-    int32_t *e = &br->lfe[br->lfe_n];
-    br->lfe_n += 4;
-    e[0] = x; e[1] = y; e[2] = dir | (wd << 1) | (pl << 8);
-    e[3] = lut->e[L] | (lut->i[L] << 8) | ((L >> 4) << 16);
-}
-
-/* dir 0 : arêtes verticales (appel « h » de dav1d, une colonne, parcours des lignes)
- * dir 1 : arêtes horizontales (appel « v », une ligne, parcours des colonnes) */
+/* Un enregistrement par appel : le GPU retrouve lui-même les arêtes (bits des
+ * masques), leur niveau (copie des niveaux de dav1d) et la largeur du filtre. */
 static void lf_rec(int dir, int uv, void *dst, const uint32_t *vmask, const uint8_t (*l)[2],
                    ptrdiff_t b4s, const Av1FilterLUT *lut)
 {
     Bridge *br = g_br;
+    const Dav1dFrameContext *f = br->cur_f;
     int pl, x0, y0;
-    if (!locate(br->cur_f, dst, &pl, &x0, &y0)) { unsup(UK_OTHER); return; }
+    if (!locate(f, dst, &pl, &x0, &y0)) { unsup(UK_OTHER); return; }
     const unsigned vm = vmask[0] | vmask[1] | (uv ? 0 : vmask[2]);
-    int k = 0;
-    for (unsigned b = 1; vm & ~(b - 1); b <<= 1, k++) {
-        const uint8_t *lp = dir == 0 ? l[k * b4s] : l[k];
-        if (!(vm & b)) continue;
-        const int L = lp[0] ? lp[0] : (dir == 0 ? l[k * b4s - 1][0] : l[k - b4s][0]);
-        if (!L) continue;
-        const int idx = uv ? !!(vmask[1] & b) : ((vmask[2] & b) ? 2 : !!(vmask[1] & b));
-        const int wd = uv ? 4 + 2 * idx : 4 << idx;
-        if (dir == 0) lf_edge(x0, y0 + 4 * k, pl, 0, wd, L, lut);
-        else          lf_edge(x0 + 4 * k, y0, pl, 1, wd, L, lut);
+    if (!vm) return;
+    if (br->lfe_n + 8 > br->lfe_cap) {
+        br->lfe_cap = br->lfe_cap ? br->lfe_cap * 2 : 1 << 14;
+        br->lfe = realloc(br->lfe, br->lfe_cap * sizeof(int32_t));
     }
+    if (br->lfe_n == 0) {          /* seuils de la trame, en tête */
+        for (int L = 0; L < 64; L++) br->lfe[L] = lut->e[L] | (lut->i[L] << 8);
+        br->lfe_n = 64;
+    }
+    int32_t *e = &br->lfe[br->lfe_n];
+    br->lfe_n += 8;
+    e[0] = x0; e[1] = y0; e[2] = dir | (uv << 1) | (pl << 2);
+    e[3] = (int32_t)vmask[0]; e[4] = (int32_t)vmask[1]; e[5] = uv ? 0 : (int32_t)vmask[2];
+    e[6] = (int32_t)((const uint8_t *)l - (const uint8_t *)f->lf.level[0]);
+    e[7] = (int32_t)b4s;
 }
 
 #define LF_FN(name, dir, uv) \
@@ -1120,8 +1114,18 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr.lr = br->lre;
     br->fr.n_cdef = (int)(br->cdefe_n / 8);
     br->fr.cdef = br->cdefe;
-    br->fr.n_lf = (int)(br->lfe_n / 4);
+    br->fr.n_lf = br->lfe_n ? (int)((br->lfe_n - 64) / 8) : 0;
     br->fr.lf = br->lfe;
+    br->fr.lflev = NULL;
+    br->fr.n_lflev = 0;
+    if (br->fr.n_lf) {             /* niveaux copiés : dav1d les réutilise pour la trame suivante */
+        const size_t lb = (size_t)f->sb128w * f->sb128h * 32 * 32 * 2;
+        const size_t n = (2 * lb + 3 + 3) & ~(size_t)3;
+        br->lvb = grow(br->lvb, &br->lvb_cap, n, 1);
+        memcpy(br->lvb, f->lf.level[0], 2 * lb + 3);
+        br->fr.lflev = br->lvb;
+        br->fr.n_lflev = n;
+    }
     f->dsp = br->saved_dsp;
     tm1 = p1_now(); p1_t[2] += tm1 - tm0; tm0 = tm1;
     build_jobs(br, f);
@@ -1196,6 +1200,7 @@ void av1p1_swap_buffers(Av1P1Bufs *b)
     SW(3, lre, lre_cap);
     SW(4, cdefe, cdefe_cap);
     SW(5, lfe, lfe_cap);
+    SW(6, lvb, lvb_cap);
 #undef SW
 }
 

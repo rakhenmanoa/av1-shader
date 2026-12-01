@@ -4,8 +4,8 @@
  * av1gpu — déblocage (loop filter) : portage de loop_filter() de
  * dav1d/src/loopfilter_tmpl.c (BSD-2).
  *
- * Une invocation = une arête de 4 pixels (enregistrée par le pont, qui a déjà
- * résolu niveau, masques et largeur de filtre). Deux passes : arêtes
+ * Une invocation = une position d'un appel de dav1d enregistré par le pont
+ * (masques, niveaux copiés) : arête de 4 pixels si son bit est mis. Deux passes : arêtes
  * verticales (dir 0) puis horizontales (dir 1) ; au sein d'une passe les
  * arêtes ne se chevauchent pas (la longueur du filtre est bornée par la plus
  * petite transformée voisine), donc elles sont indépendantes.
@@ -13,7 +13,8 @@
 layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Edges { int ev[]; };
-layout(std430, set = 0, binding = 1) buffer Pix { uint16_t pix[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Lev { uint lev[]; };
+layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
 
 layout(push_constant) uniform PC {
     int bitdepth_max;
@@ -30,16 +31,35 @@ int CD(int v) { return clamp(v, -128 * (1 << g_bm8), 128 * (1 << g_bm8) - 1); }
 
 void main()
 {
+    /* une invocation = une position (0..31) d'un enregistrement : arête de 4 pixels si son bit est mis */
     uint gi = gl_GlobalInvocationID.x;
-    if (gi >= pc.count) return;
-    int o = int(pc.base + gi) * 4;
-    int ex = ev[o], ey = ev[o + 1], info = ev[o + 2], par = ev[o + 3];
-    int dir = info & 1, wd = (info >> 1) & 31, plane = info >> 8;
+    if (gi >= pc.count * 32u) return;
+    int o = 64 + int(pc.base + (gi >> 5)) * 8;
+    int k = int(gi & 31u);
+    int x0 = ev[o], y0 = ev[o + 1], info = ev[o + 2];
+    uint vm0 = uint(ev[o + 3]), vm1 = uint(ev[o + 4]), vm2 = uint(ev[o + 5]);
+    int loff = ev[o + 6], b4s = ev[o + 7];
+    int dir = info & 1, uv = (info >> 1) & 1, plane = info >> 2;
+    uint bit = 1u << uint(k);
+    uint vm = vm0 | vm1 | (uv != 0 ? 0u : vm2);
+    if ((vm & bit) == 0u) return;
+    int bi = loff + 2 * (dir == 0 ? k * b4s : k);
+    int L = int((lev[bi >> 2] >> uint((bi & 3) * 8)) & 255u);
+    if (L == 0) {
+        int bj = bi - 2 * (dir == 0 ? 1 : b4s);
+        L = int((lev[bj >> 2] >> uint((bj & 3) * 8)) & 255u);
+    }
+    if (L == 0) return;
+    int idx = uv != 0 ? int((vm1 & bit) != 0u) : ((vm2 & bit) != 0u ? 2 : int((vm1 & bit) != 0u));
+    int wd = uv != 0 ? 4 + 2 * idx : 4 << idx;
+    int ex = dir == 0 ? x0 : x0 + 4 * k;
+    int ey = dir == 0 ? y0 + 4 * k : y0;
+    int lt = ev[L];
     int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
     int po = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;
     g_bm8 = pc.bitdepth_max == 255 ? 0 : (pc.bitdepth_max == 1023 ? 2 : 4);
     int F = 1 << g_bm8;
-    int E = (par & 255) << g_bm8, I = ((par >> 8) & 255) << g_bm8, H = ((par >> 16) & 255) << g_bm8;
+    int E = (lt & 255) << g_bm8, I = ((lt >> 8) & 255) << g_bm8, H = (L >> 4) << g_bm8;
     int sa = dir == 0 ? st : 1;     // pas le long de l'arête
     int sb = dir == 0 ? 1 : st;     // pas à travers l'arête
     int d = po + ey * st + ex;

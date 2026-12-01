@@ -128,8 +128,12 @@ typedef struct Av1P1Frame {
     const int32_t *lr;
     int n_cdef;               /* blocs CDEF : 8 entiers chacun (x, y, plan, w|h<<8|ssh<<16|ssv<<17|i422<<18, pri, sec, amortissement, bords) */
     const int32_t *cdef;
-    int n_lf;                 /* arêtes de déblocage : 4 entiers chacune (x, y, dir|wd<<1|plan<<8, E|I<<8|H<<16) */
-    const int32_t *lf;
+    int n_lf;                 /* déblocage : un enregistrement par appel de dav1d (jusqu'à 32 arêtes de
+                                 4 pixels), 8 entiers : x, y, dir|uv<<1|plan<<2, masques 0..2,
+                                 position (octets) dans les niveaux, pas des niveaux (en paires) */
+    const int32_t *lf;        /* 64 entiers de seuils (E | I << 8 par niveau), puis les enregistrements */
+    const uint8_t *lflev;     /* copie des niveaux de déblocage de dav1d (f->lf.level[0]) */
+    size_t n_lflev;           /* en octets */
     long unsup_kind[8];       /* par cause : 0 autre, 1 blend (inter-intra), 2 OBMC, 3 warp, 4 échelle, 5 intra dans un tampon */
     long n_unsup;             /* appels de fonctions inter non gérées (trame inutilisable si > 0) */
     int n_refs;
@@ -168,7 +172,7 @@ const double *av1p1_timers(void);
  * Appelé dans le rappel : échange les tampons du pont avec ceux fournis. Les
  * pointeurs de la trame restent valides et appartiennent alors à l'appelant ;
  * le pont réutilisera les tampons reçus pour la trame suivante. */
-typedef struct Av1P1Bufs { void *p[6]; size_t cap[6]; } Av1P1Bufs;
+typedef struct Av1P1Bufs { void *p[7]; size_t cap[7]; } Av1P1Bufs;
 void av1p1_swap_buffers(Av1P1Bufs *b);
 int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags);
 
