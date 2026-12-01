@@ -448,7 +448,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     }
     r->F->bpix.gpu_zero = vk->use_staging;     /* VRAM : mise à zéro par le GPU, rien à envoyer */
     if (!vk->use_staging) memset(r->F->bpix.map, 0, total * 4);
-    memset(r->F->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
+    r->F->bac.gpu_zero = vk->use_staging;
+    if (!vk->use_staging) memset(r->F->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
     if (fr->n_coefs) memcpy(r->F->bcoef.map, fr->coefs, fr->n_coefs * (fr->coef_bytes ? fr->coef_bytes : 4));
 
     VkBuf *bp[4] = { &r->F->bops, &r->F->bpool, &r->F->bpix, &r->F->bac };
