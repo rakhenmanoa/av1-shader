@@ -265,7 +265,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d inter=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, (int)fr->n_unsup, fr->has_inter, (int)fr->n_refs);
     av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
     if (!fr->has_capture && !play) return;
-    if (nogpu) { if (getenv("AV1GPU_INFO") && c->frames < 3) fprintf(stderr, "tuiles %dx%d, mise à jour CDF %s, primary_ref %d\n", fr->hdr->tiling.cols, fr->hdr->tiling.rows, fr->hdr->disable_cdf_update ? "désactivée" : "active", fr->hdr->primary_ref_frame); c->compared++; return; }
+    if (nogpu) { if (getenv("AV1GPU_INFO")) fprintf(stderr, "tuiles %dx%d, mise à jour CDF %s, primary_ref %d\n", fr->hdr->tiling.cols, fr->hdr->tiling.rows, fr->hdr->disable_cdf_update ? "désactivée" : "active", fr->hdr->primary_ref_frame); c->compared++; return; }
     if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
         c->skipped++;
         for (int k = 0; k < 8; k++) c->unsup[k] += fr->unsup_kind[k] > 0;
