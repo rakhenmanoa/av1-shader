@@ -518,6 +518,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         for (int cls = 1; cls < NCLS; cls++) tot += start[NCLS * l + cls + 1] - start[NCLS * l + cls];
         if (tot > (uint32_t)r->st.max_width) r->st.max_width = (int)tot;
         if (ns + 8 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+        const size_t lvl_first = ns;     /* les opérations d'un même niveau sont indépendantes */
         if (np) {
             pcs[ns] = (PC){ { bdmax, (int32_t)start[NCLS * l], (int32_t)np, 0,
                               r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2], 0, 0 } };
@@ -538,6 +539,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                 ns++;
             }
         }
+        if (!getenv("AV1GPU_ALLBAR"))
+            for (size_t k = lvl_first + 1; k < ns; k++) steps[k].nobar = 1;
     }
     for (int pass = 0; pass < 2; pass++) {
         const uint32_t base = pass ? nlf0 : 0;

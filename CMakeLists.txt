@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD 11)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
-add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 
 find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)

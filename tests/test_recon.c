@@ -195,6 +195,15 @@ static pthread_mutex_t q_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t q_thr;
 static double T_copy;
+static pthread_t pont_thr; static int pont_thr_ok;
+static double thr_cpu_ms(pthread_t th)
+{
+    clockid_t cid;
+    struct timespec s;
+    if (pthread_getcpuclockid(th, &cid) || clock_gettime(cid, &s)) return 0;
+    return s.tv_sec * 1e3 + s.tv_nsec / 1e6;
+}
+static double cpu_cons, cpu_pont;
 
 static QItem *q_reserve(void)
 {
@@ -216,6 +225,8 @@ static void q_push(void)
 static void on_frame_q(void *opaque, const Av1P1Frame *fr)
 {
     const double t0 = tnow();
+    if (!pont_thr_ok) { pont_thr = pthread_self(); pont_thr_ok = 1; }
+    cpu_pont = thr_cpu_ms(pont_thr);
     QItem *it = q_reserve();
     it->end = 0;
     it->fr = *fr;
@@ -251,7 +262,7 @@ static void *q_consumer(void *arg)
         q_count--;
         pthread_cond_broadcast(&q_cv);
         pthread_mutex_unlock(&q_mtx);
-        if (end) return NULL;
+        if (end) { cpu_cons = thr_cpu_ms(pthread_self()); return NULL; }
     }
 }
 
@@ -449,6 +460,9 @@ int main(int argc, char **argv)
         {
             const double cpu = cpu_ms() - CPU0;
             printf("CPU : %.1f ms/trame au total, soit %.2f cœurs occupés en moyenne\n", cpu / n, cpu / wall);
+            if (q_on && pont_thr_ok)
+                printf("CPU par fil (ms/trame) : GPU+affichage %.1f, pont %.1f, reste (lecture dav1d, principal, pilote) %.1f\n",
+                       cpu_cons / n, cpu_pont / n, (cpu - cpu_cons - cpu_pont) / n);
         }
         { const double *q = av1p1_timers();
           printf("Dans le pont (ms/trame) : statistiques %.1f, parcours %.1f, filtres %.1f, build_jobs %.1f, mise à zéro coefs %.1f\n", q[0] / n, q[1] / n, q[2] / n, q[3] / n, q[4] / n); }

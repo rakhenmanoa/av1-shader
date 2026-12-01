@@ -21,8 +21,9 @@ typedef struct VkCtx {
     VkQueryPool tsq;
     int async;                 /* vk_run_steps soumet sans attendre ; vk_finish attend */
     int slot;                  /* emplacement courant : choisit ensembles de descripteurs et requêtes */
-    VkFence pend_fence[VK_SLOTS];
-    VkCommandBuffer pend_cb[VK_SLOTS];
+    VkFence fence[VK_SLOTS];          /* créés une fois, réutilisés */
+    VkCommandBuffer cbs[VK_SLOTS];
+    int pend[VK_SLOTS];               /* séquence soumise, pas encore attendue */
     float ts_period_ns;
     /* GPU dédié (NVIDIA, AMD...) : les tampons vivent en VRAM et passent par
      * une copie de transit. GPU intégré (Adreno, Intel) : accès direct. */
@@ -74,6 +75,7 @@ typedef struct VkStep {
     VkPipe *pipe;
     const void *pc;       /* copié à l'enregistrement */
     uint32_t gx, gy, gz;  /* gy, gz = 0 vaut 1 */
+    int nobar;            /* pas de barrière avant cette étape (indépendante de la précédente) */
 } VkStep;
 
 /* Enregistre toutes les étapes dans un seul tampon de commandes (barrière entre

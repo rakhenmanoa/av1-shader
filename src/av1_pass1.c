@@ -1040,7 +1040,9 @@ static void zero_coefs(Dav1dFrameContext *f)
 }
 
 #include <time.h>
-static double p1_t[5];      /* statistiques, parcours, filtres, build_jobs, remise à zéro (ms) */
+static double p1_t[8];
+static long p1_nf;
+static void p1_ft(void) { if (p1_nf) fprintf(stderr, "filtres (ms/trame) : déblocage %.2f, cdef %.2f, lr %.2f\n", p1_t[5] / p1_nf, p1_t[6] / p1_nf, p1_t[7] / p1_nf); }      /* statistiques, parcours, filtres, build_jobs, remise à zéro (ms) */
 static double p1_now(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return s.tv_sec * 1e3 + s.tv_nsec / 1e6; }
 const double *av1p1_timers(void) { return p1_t; }
 
@@ -1102,15 +1104,18 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
             f->bd_fn.filter_sbrow_deblock_rows(f, sby);
         }
     }
+    { double tq = p1_now(); p1_t[5] += tq - tm0; tm0 = tq; }
     br->cdefe_n = 0;
     if ((br->flags & AV1P1_CDEF) && f->seq_hdr->cdef) {
         Dav1dTaskContext *const tc = dav1d_av1gpu_taskctx(f);
         for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_cdef(tc, sby);
     }
+    { double tq = p1_now(); p1_t[6] += tq - tm0; tm0 = tq; }
     br->lre_n = 0;
     if ((br->flags & AV1P1_LR) && f->lf.restore_planes && f->frame_hdr->width[0] == f->frame_hdr->width[1]) {
         for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_lr(f, sby);
     }
+    { double tq = p1_now(); p1_t[7] += tq - tm0; tm0 = tq; if (!p1_nf++ && getenv("AV1GPU_FT")) atexit(p1_ft); }
     br->fr.n_lr = (int)(br->lre_n / 16);
     br->fr.lr = br->lre;
     br->fr.n_cdef = (int)(br->cdefe_n / 8);

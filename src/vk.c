@@ -123,6 +123,10 @@ void vk_destroy(VkCtx *ctx)
 {
     if (!ctx->dev) return;
     vkDeviceWaitIdle(ctx->dev);
+    for (int s = 0; s < VK_SLOTS; s++) {
+        if (ctx->fence[s]) vkDestroyFence(ctx->dev, ctx->fence[s], NULL);
+        if (ctx->cbs[s]) vkFreeCommandBuffers(ctx->dev, ctx->cmdpool, 1, &ctx->cbs[s]);
+    }
     if (ctx->tsq) vkDestroyQueryPool(ctx->dev, ctx->tsq, NULL);
     vkDestroyDescriptorPool(ctx->dev, ctx->dpool, NULL);
     vkDestroyCommandPool(ctx->dev, ctx->cmdpool, NULL);
@@ -315,11 +319,10 @@ static double read_ts(VkCtx *ctx, int s)
 
 double vk_wait_slot(VkCtx *ctx, int s)
 {
-    if (!ctx->pend_fence[s]) return 0;
-    vkWaitForFences(ctx->dev, 1, &ctx->pend_fence[s], VK_TRUE, UINT64_MAX);
-    vkDestroyFence(ctx->dev, ctx->pend_fence[s], NULL);
-    vkFreeCommandBuffers(ctx->dev, ctx->cmdpool, 1, &ctx->pend_cb[s]);
-    ctx->pend_fence[s] = VK_NULL_HANDLE;
+    if (!ctx->pend[s]) return 0;
+    vkWaitForFences(ctx->dev, 1, &ctx->fence[s], VK_TRUE, UINT64_MAX);
+    vkResetFences(ctx->dev, 1, &ctx->fence[s]);
+    ctx->pend[s] = 0;
     return read_ts(ctx, s);
 }
 
@@ -334,13 +337,17 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
 {
     const int slot = ctx->slot;
     vk_wait_slot(ctx, slot);
-    VkCommandBuffer cb;
-    VkCommandBufferAllocateInfo cbai = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = ctx->cmdpool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = 1,
-    };
-    if (vkAllocateCommandBuffers(ctx->dev, &cbai, &cb) != VK_SUCCESS) return -1;
+    if (!ctx->cbs[slot]) {
+        VkCommandBufferAllocateInfo cbai = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = ctx->cmdpool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandBufferCount = 1,
+        };
+        if (vkAllocateCommandBuffers(ctx->dev, &cbai, &ctx->cbs[slot]) != VK_SUCCESS) return -1;
+        VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        if (vkCreateFence(ctx->dev, &fci, NULL, &ctx->fence[slot]) != VK_SUCCESS) return -1;
+    }
+    VkCommandBuffer cb = ctx->cbs[slot];
     VkCommandBufferBeginInfo cbbi = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -406,7 +413,7 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
     for (size_t s = 0; s < nsteps; s++) {
         const VkStep *st = &steps[s];
         VkPipe *p = st->pipe;
-        if (s)
+        if (s && !st->nobar)
             vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &cc, 0, NULL, 0, NULL);
         if (p != last) {
@@ -443,15 +450,11 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
                          VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     vkEndCommandBuffer(cb);
 
-    VkFence fence;
-    VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-    vkCreateFence(ctx->dev, &fci, NULL, &fence);
     VkSubmitInfo si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb,
     };
-    vkQueueSubmit(ctx->queue, 1, &si, fence);
-    ctx->pend_fence[slot] = fence;
-    ctx->pend_cb[slot] = cb;
+    vkQueueSubmit(ctx->queue, 1, &si, ctx->fence[slot]);
+    ctx->pend[slot] = 1;
     if (ctx->async) return 0;
     return vk_wait_slot(ctx, slot);
 }
