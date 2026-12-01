@@ -347,7 +347,7 @@ static int run(Ctx *c, const char *path)
     s.logger.callback = NULL;
     if (nthreads > 1) fprintf(stderr, "dav1d : %d fils, %d images en parallèle\n", nthreads, dav1d_get_frame_delay(&s));
     Dav1dContext *d;
-    if (dav1d_open(&d, &s) || av1p1_attach(d, q_on ? on_frame_q : on_frame, c, (play ? AV1P1_LIGHT : AV1P1_CAPTURE | AV1P1_NO_FILTERS) | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF | AV1P1_LR))) {
+    if (dav1d_open(&d, &s) || av1p1_attach(d, q_on ? on_frame_q : on_frame, c, (play ? AV1P1_LIGHT : AV1P1_CAPTURE | AV1P1_NO_FILTERS) | (getenv("AV1GPU_FULL_COEFS") ? 0 : AV1P1_COMPACT) | (nodb ? 0 : AV1P1_DEBLOCK | AV1P1_CDEF | AV1P1_LR))) {
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
         return 1;
     }

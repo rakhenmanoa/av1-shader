@@ -395,7 +395,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         vk_buf_reserve(vk, &r->F->bpool, pool_need * 4) ||
         vk_buf_reserve(vk, &r->F->bpix, total * 4) ||
         vk_buf_reserve(vk, &r->F->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
-        vk_buf_reserve(vk, &r->F->bcoef, (fr->n_coefs ? fr->n_coefs : 1) * 4)) {
+        vk_buf_reserve(vk, &r->F->bcoef, ((fr->n_coefs ? fr->n_coefs : 1) * (fr->coef_bytes ? fr->coef_bytes : 4) + 7) & ~(size_t)3)) {
         free(level); free(start); free(fill);
         return -1;
     }
@@ -449,7 +449,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     r->F->bpix.gpu_zero = vk->use_staging;     /* VRAM : mise à zéro par le GPU, rien à envoyer */
     if (!vk->use_staging) memset(r->F->bpix.map, 0, total * 4);
     memset(r->F->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
-    if (fr->n_coefs) memcpy(r->F->bcoef.map, fr->coefs, fr->n_coefs * 4);
+    if (fr->n_coefs) memcpy(r->F->bcoef.map, fr->coefs, fr->n_coefs * (fr->coef_bytes ? fr->coef_bytes : 4));
 
     VkBuf *bp[4] = { &r->F->bops, &r->F->bpool, &r->F->bpix, &r->F->bac };
     VkBuf *br_[3] = { &r->F->bops, &r->F->bcoef, &r->F->bpix };
@@ -532,7 +532,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                 if (ns + 2 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
                 pcs[ns] = (PC){ { bdmax, (int32_t)(first + done),
                                   r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
-                                  0, 0, 0, 0 } };
+                                  cls == 2 && fr->coef_bytes == 2, cls == 2 && fr->coef_compact, 0, 0 } };
                 steps[ns] = (VkStep){ pp, NULL, cnt, 1, 1 };
                 ns++;
             }

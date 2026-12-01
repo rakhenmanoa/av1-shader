@@ -31,6 +31,7 @@ layout(push_constant) uniform PC {
 
 struct TxBlock {
     uint coef_off; uint tx; uint txtp; int eob;
+    int ncoef;     // coefficients compacts : nombre envoyé (au-delà : zéro)
     int dst;       // indice du pixel (0,0) dans pix[]
     int stride;
 };
@@ -45,9 +46,18 @@ TxBlock load_block()
     b.txtp = uint(opv[o + 7]);
     b.eob = opv[o + 8];
     b.coef_off = uint(opv[o + 13]);
+    b.ncoef = pc.pad1 != 0 ? opv[o + 14] : 1 << 30;
     b.dst = po + opv[o + 3] * st + opv[o + 2];
     b.stride = st;
     return b;
+}
+// coefficient i du bloc : 16 bits tassés (pad0) et/ou tronqués après ncoef (pad1)
+int rdcoef(TxBlock b, int i)
+{
+    if (i >= b.ncoef) return 0;
+    const int g = int(b.coef_off) + i;
+    if (pc.pad0 != 0) return bitfieldExtract(coef[g >> 1], (g & 1) * 16, 16);
+    return coef[g];
 }
 #define PUT_RES(row, col, v) \
     pix[b.dst + (row) * b.stride + (col)] = \
@@ -73,6 +83,7 @@ layout(push_constant) uniform PC {
 } pc;
 
 TxBlock load_block() { return blk[pc.block_base + gl_WorkGroupID.x]; }
+#define rdcoef(b, i) coef[int((b).coef_off) + (i)]
 #define PUT_RES(row, col, v) res[int(b.res_off) + (row) * int(b.res_stride) + (col)] = (v)
 #endif
 
@@ -129,7 +140,7 @@ void main()
     if (txtp == 16) {
         if (tid < 4) {
             for (int x = 0; x < 4; x++)
-                T[tid * 4 + x] = coef[co + tid + x * 4] >> 2;
+                T[tid * 4 + x] = rdcoef(b, tid + x * 4) >> 2;
             dav1d_inv_wht4_1d_c(tid * 4, 1);
         }
         barrier();
@@ -147,7 +158,7 @@ void main()
 
     // Chemin rapide DC seul (identique au calcul complet pour DCT_DCT)
     if (txtp == 0 && b.eob == 0) {
-        int dc = coef[co];
+        int dc = rdcoef(b, 0);
         if (rect2) dc = (dc * 181 + 128) >> 8;
         dc = (dc * 181 + 128) >> 8;
         dc = (dc + rnd) >> shift;
@@ -174,7 +185,7 @@ void main()
         for (int x = 0; x < w; x++) {
             int v = 0;
             if (x < sw) {
-                v = coef[co + tid + x * sh];
+                v = rdcoef(b, tid + x * sh);
                 if (rect2) v = (v * 181 + 128) >> 8;
             }
             T[base + x] = v;

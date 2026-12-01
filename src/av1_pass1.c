@@ -980,16 +980,35 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
 {
     const int hbd = !!f->seq_hdr->hbd;
     const int light = !!(br->flags & AV1P1_LIGHT);
+    const int compact = !!(br->flags & AV1P1_COMPACT);
+    const int esz = compact && !hbd ? 2 : 4;
     br->jobs = grow(br->jobs, &br->jobs_cap, br->n_rec + 1, sizeof(Av1TxJob));
     size_t ncf = 0;
     for (size_t i = 0; i < br->n_rec; i++) {
         const Rec *r = &br->rec[i];
         const int cnt = imin(av1p1_tx_w(r->tx), 32) * imin(av1p1_tx_h(r->tx), 32);
+        if (compact) {
+            /* jusqu'au dernier coefficient non nul (ordre de stockage) */
+            br->coefs = grow(br->coefs, &br->coefs_cap, (ncf + cnt) * esz / 4 + 1, 4);
+            int last = 0;
+            if (hbd) {
+                const int32_t *s = r->cf;
+                int32_t *d = br->coefs + ncf;
+                for (int k = 0; k < cnt; k++) { d[k] = s[k]; if (s[k]) last = k + 1; }
+            } else {
+                const int16_t *s = r->cf;
+                int16_t *d = (int16_t *)br->coefs + ncf;
+                for (int k = 0; k < cnt; k++) { d[k] = s[k]; if (s[k]) last = k + 1; }
+            }
+            br->ops[r->op_idx].aux0 = (int32_t)ncf;
+            br->ops[r->op_idx].aux1 = last;
+            ncf += last;
+            continue;
+        }
         br->coefs = grow(br->coefs, &br->coefs_cap, ncf + cnt, 4);
         int32_t *dst = br->coefs + ncf;
         if (hbd) memcpy(dst, r->cf, (size_t)cnt * 4);
         else { const int16_t *s = r->cf; for (int k = 0; k < cnt; k++) dst[k] = s[k]; }
-
         br->ops[r->op_idx].aux0 = (int32_t)ncf;
         if (light) { ncf += cnt; continue; }   /* lecture : la liste des jobs ne sert qu'aux tests */
         /* plan et position, depuis l'adresse de destination */
@@ -1001,7 +1020,9 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
         };
         ncf += cnt;
     }
-    br->fr.n_jobs = light ? 0 : (int)br->n_rec;
+    br->fr.n_jobs = light || compact ? 0 : (int)br->n_rec;
+    br->fr.coef_bytes = esz;
+    br->fr.coef_compact = compact;
     br->fr.jobs = br->jobs;
     br->fr.coefs = br->coefs;
     br->fr.n_coefs = ncf;

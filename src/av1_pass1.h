@@ -101,7 +101,9 @@ typedef struct Av1P1Frame {
     int n_jobs;
     const Av1TxJob *jobs;
     const int32_t *coefs;     /* coefficients compactés (int32 quelle que soit la profondeur) */
-    size_t n_coefs;
+    size_t n_coefs;          /* en éléments */
+    int coef_bytes;          /* 4, ou 2 (coefficients compacts 16 bits) */
+    int coef_compact;        /* 1 : aux1 des RESID = nombre de coefficients envoyés */
 
     /* capture de vérification (AV1P1_CAPTURE) : pour chaque job, dans l'ordre,
      * la prédiction juste avant la transformée de dav1d et le résultat juste
@@ -150,6 +152,8 @@ enum {
     AV1P1_CAPTURE   = 2,  /* + capture prédictions / résultats de ses transformées */
     AV1P1_LR         = 32, /* idem pour la restauration de boucle */
     AV1P1_LIGHT      = 64, /* lecture : pas de statistiques (n_txb, n_coef, n_nonzero) */
+    AV1P1_COMPACT    = 128,/* coefficients compacts : jusqu'au dernier non nul de chaque
+                              transformée (aux1 = nombre), en 16 bits si 8 bits */
     AV1P1_CDEF       = 16, /* idem pour le CDEF (avec NO_FILTERS la référence garde le CDEF) */
     AV1P1_DEBLOCK    = 8, /* enregistre les arêtes du déblocage ; avec NO_FILTERS, la référence garde le déblocage seul */
     AV1P1_NO_FILTERS = 4, /* avec CAPTURE : la 2e passe de dav1d n'applique aucun filtre,
