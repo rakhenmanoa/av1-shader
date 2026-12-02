@@ -420,7 +420,7 @@ int main(int argc, char **argv)
     while (first < argc && argv[first][0] == '-') {
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
-        else if (!strcmp(argv[first], "-t") && first + 1 < argc) nthreads = atoi(argv[++first]);
+        else if (!strcmp(argv[first], "-t") && first + 1 < argc) { nthreads = atoi(argv[++first]); if (nthreads == 2 && !fdelay) fdelay = 2; }
         else if (!strcmp(argv[first], "-fd") && first + 1 < argc) fdelay = atoi(argv[++first]);
         else if (!strcmp(argv[first], "-nocmp")) nocmp = 1;
         else if (!strcmp(argv[first], "-fast")) fast = 1;
@@ -447,7 +447,7 @@ int main(int argc, char **argv)
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
     int bad = 0;
-    if (nthreads <= 0) { nthreads = play && !nogpu ? 2 : 1; if (nthreads == 2 && !fdelay) fdelay = 2; }
+    if (nthreads <= 0) nthreads = 1;   /* 1 fil : moins de CPU ; -t 2 pour plus de marge */
     async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
     av1_recon_set_async(c.rec, async_play);
     q_on = async_play;
