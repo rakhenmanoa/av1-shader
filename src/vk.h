@@ -42,6 +42,7 @@ typedef struct VkBuf {
     int gpu_zero;          /* GPU dédié : remis à zéro par le GPU au lieu d'être envoyé */
     int no_up, no_down;    /* pas d'envoi avant / pas de relecture après (si le CPU n'écrit pas / ne lit pas) */
     VkDeviceSize cap;      /* capacité allouée (>= size) */
+    uint64_t gen;          /* identifiant unique de l'allocation (descripteurs à jour ?) */
 } VkBuf;
 
 typedef struct VkPipe {
@@ -53,6 +54,7 @@ typedef struct VkPipe {
     uint32_t nbind;
     uint32_t pc_size;
     VkBuf *bounds[VK_SLOTS][16];
+    uint64_t bgen[VK_SLOTS][16];      /* génération du tampon décrit (0 = rien) */
 } VkPipe;
 
 int  vk_init(VkCtx *ctx, int verbose);

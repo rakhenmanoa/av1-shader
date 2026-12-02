@@ -190,8 +190,10 @@ int vk_buf_create(VkCtx *ctx, VkBuf *b, VkDeviceSize size)
 {
     memset(b, 0, sizeof(*b));
     if (size == 0) size = 4;
+    static uint64_t next_gen;
     b->size = size;
     b->cap = size;
+    b->gen = ++next_gen;
     const VkBufferUsageFlags xfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (ctx->use_staging) {
         if (alloc_buffer(ctx, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | xfer, 0, &b->buf, &b->mem) ||
@@ -287,18 +289,24 @@ int vk_pipe_create(VkCtx *ctx, VkPipe *p, const uint32_t *spirv, size_t spirv_by
 
 void vk_pipe_bind(VkCtx *ctx, VkPipe *p, VkBuf *const *bufs)
 {
+    /* seuls les descripteurs dont le tampon a changé d'allocation sont réécrits */
     VkDescriptorBufferInfo bi[16];
     VkWriteDescriptorSet w[16];
+    uint32_t nw = 0;
+    const int s = ctx->slot;
     for (uint32_t i = 0; i < p->nbind; i++) {
-        p->bounds[ctx->slot][i] = bufs[i];
-        bi[i] = (VkDescriptorBufferInfo){ bufs[i]->buf, 0, VK_WHOLE_SIZE };
-        w[i] = (VkWriteDescriptorSet){
+        p->bounds[s][i] = bufs[i];
+        if (p->bgen[s][i] == bufs[i]->gen) continue;
+        p->bgen[s][i] = bufs[i]->gen;
+        bi[nw] = (VkDescriptorBufferInfo){ bufs[i]->buf, 0, VK_WHOLE_SIZE };
+        w[nw] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = p->sets[ctx->slot], .dstBinding = i, .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[i],
+            .dstSet = p->sets[s], .dstBinding = i, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[nw],
         };
+        nw++;
     }
-    vkUpdateDescriptorSets(ctx->dev, p->nbind, w, 0, NULL);
+    if (nw) vkUpdateDescriptorSets(ctx->dev, nw, w, 0, NULL);
 }
 
 void vk_pipe_destroy(VkCtx *ctx, VkPipe *p)
