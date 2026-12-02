@@ -1,5 +1,5 @@
 diff --git a/src/decode.c b/src/decode.c
-index a5f044d..7da89db 100644
+index a5f044d..da73363 100644
 --- a/src/decode.c
 +++ b/src/decode.c
 @@ -2652,7 +2652,7 @@ int dav1d_decode_tile_sbrow(Dav1dTaskContext *const t) {
@@ -47,7 +47,7 @@ index a5f044d..7da89db 100644
  
              if (tile_col == f->frame_hdr->tiling.cols) {
                  tile_col = 0;
-@@ -3239,6 +3239,45 @@ error:
+@@ -3239,6 +3239,44 @@ error:
      return retval;
  }
  
@@ -58,7 +58,6 @@ index a5f044d..7da89db 100644
 + * coefficients) et av1gpu note le travail à envoyer au GPU.
 + * Les pointeurs de 2e passe sont remis au début des tuiles ensuite. */
 +int dav1d_av1gpu_walk(Dav1dFrameContext *const f) {
-+    const Dav1dContext *const c = f->c;
 +    Dav1dTaskContext *const t = dav1d_av1gpu_taskctx(f);
 +    t->f = f;
 +    t->frame_thread.pass = 2;
@@ -93,7 +92,7 @@ index a5f044d..7da89db 100644
  int dav1d_decode_frame_main(Dav1dFrameContext *const f) {
      const Dav1dContext *const c = f->c;
      int retval = DAV1D_ERR(EINVAL);
-@@ -3249,6 +3288,58 @@ int dav1d_decode_frame_main(Dav1dFrameContext *const f) {
+@@ -3249,6 +3287,58 @@ int dav1d_decode_frame_main(Dav1dFrameContext *const f) {
      t->f = f;
      t->frame_thread.pass = 0;
  
@@ -152,7 +151,16 @@ index a5f044d..7da89db 100644
      for (int n = 0; n < f->sb128w * f->frame_hdr->tiling.rows; n++)
          reset_context(&f->a[n], IS_KEY_OR_INTRA(f->frame_hdr), 0);
  
-@@ -3759,6 +3850,12 @@ int dav1d_submit_frame(Dav1dContext *const c) {
+@@ -3615,7 +3705,7 @@ int dav1d_submit_frame(Dav1dContext *const c) {
+     const int uses_2pass = c->n_fc > 1;
+     const int cols = f->frame_hdr->tiling.cols;
+     const int rows = f->frame_hdr->tiling.rows;
+-    f->task_thread.task_counter = (cols * rows + f->sbh) << uses_2pass;
++    f->task_thread.task_counter = (cols * rows + f->sbh) << (uses_2pass && !c->av1gpu_thr_on);
+ 
+     // ref_mvs
+     if (IS_INTER_OR_SWITCH(f->frame_hdr) || f->frame_hdr->allow_intrabc) {
+@@ -3759,6 +3849,12 @@ int dav1d_submit_frame(Dav1dContext *const c) {
              goto error;
          }
      } else {
@@ -355,7 +363,7 @@ index a97ef1f..641a2e6 100644
 +    c->av1gpu_post_cb = cb;
 +}
 diff --git a/src/thread_task.c b/src/thread_task.c
-index dc062ed..47dd5c6 100644
+index dc062ed..53e04fa 100644
 --- a/src/thread_task.c
 +++ b/src/thread_task.c
 @@ -210,11 +210,13 @@ static inline int merge_pending(const Dav1dContext *const c) {
@@ -377,7 +385,22 @@ index dc062ed..47dd5c6 100644
  
      Dav1dTask *tasks = f->task_thread.tasks;
      const int uses_2pass = f->c->n_fc > 1;
-@@ -590,12 +592,33 @@ static void signal_if_ready(const Dav1dContext *const c,
+@@ -321,9 +323,12 @@ int dav1d_task_create_tile_sbrow(Dav1dFrameContext *const f, const int pass,
+ 
+     f->task_thread.done[pass & 1] = 0;
+ 
+-    if (!(pass & 1)) {
++    /* av1gpu : pas de passe 2 CPU ; la chaîne de la passe 1 est lancée seule */
++    const int gpu_only = pass == 1 && f->c->av1gpu_thr_on;
++    if (gpu_only) f->task_thread.done[0] = 0;
++    if (!(pass & 1) || gpu_only) {
+         atomic_store_explicit(&f->task_thread.init_done, 1, memory_order_relaxed);
+-        add_pending(f, f->task_thread.tile_tasks[pass == 2], prev_t);
++        add_pending(f, f->task_thread.tile_tasks[pass >= 1], prev_t);
+     }
+     return 0;
+ }
+@@ -590,12 +595,33 @@ static void signal_if_ready(const Dav1dContext *const c,
          pthread_cond_signal(&ttd->cond);
  }
  
@@ -389,12 +412,12 @@ index dc062ed..47dd5c6 100644
  }
  
 +Dav1dTaskContext *dav1d_av1gpu_taskctx(Dav1dFrameContext *const f) {
-+    Dav1dContext *const c = f->c;
++    const Dav1dContext *const c = f->c;
 +    return c->av1gpu_thr_on ? c->av1gpu_tc : &c->tc[f - c->fc];
 +}
 +
 +static inline void finish_frame(Dav1dFrameContext *const f, const int res) {
-+    Dav1dContext *const c = f->c;
++    Dav1dContext *const c = (Dav1dContext *)f->c;
 +    if (c->av1gpu_thr_on) {
 +        /* av1gpu : la trame est remise au fil consommateur, qui l'achèvera
 +         * après le rappel (appelé avec le verrou des tâches pris : l'ordre
@@ -412,7 +435,17 @@ index dc062ed..47dd5c6 100644
  static inline void complete_task(Dav1dFrameContext *const f) {
      if (--f->task_thread.task_counter || !f->task_thread.done[0] ||
          (f->c->n_fc > 1 && !f->task_thread.done[1]))
-@@ -825,7 +848,9 @@ void *dav1d_worker_task(void *data) {
+@@ -804,7 +830,8 @@ void *dav1d_worker_task(void *data) {
+             int res = DAV1D_ERR(EINVAL);
+             if (!atomic_load_explicit(&f->task_thread.error, memory_order_relaxed))
+                 res = dav1d_decode_frame_init_cdf(f);
+-            for (int p = 1; p <= 2 && !res; p++)
++            /* av1gpu : passe 1 seulement (la reconstruction est faite par le GPU) */
++            for (int p = 1; p <= (c->av1gpu_thr_on ? 1 : 2) && !res; p++)
+                 res = dav1d_task_create_tile_sbrow(f, p, 0);
+             pthread_mutex_lock(&ttd->lock);
+             if (res) {
+@@ -825,7 +852,9 @@ void *dav1d_worker_task(void *data) {
              const int uses_2pass = c->n_fc > 1;
              tc->frame_thread.pass = !uses_2pass ? 0 :
                  1 + (t->type == DAV1D_TASK_TYPE_TILE_RECONSTRUCTION);
@@ -423,3 +456,19 @@ index dc062ed..47dd5c6 100644
              const int progress = error ? TILE_ERROR : 1 + sby;
  
              // signal progress
+@@ -939,8 +968,14 @@ void *dav1d_worker_task(void *data) {
+             atomic_store_explicit(&f->frame_thread.entropy_progress,
+                                   error ? TILE_ERROR : sby + 1, memory_order_release);
+             pthread_mutex_lock(&ttd->lock);
+-            if (sby + 1 == sbh)
++            if (sby + 1 == sbh) {
+                 f->task_thread.done[1] = 1;
++                if (c->av1gpu_thr_on) {   /* pas de passe 2 : l'image est terminée côté CPU */
++                    f->task_thread.done[0] = 1;
++                    atomic_store_explicit(&f->sr_cur.progress[1], error ? FRAME_ERROR : UINT_MAX,
++                                          memory_order_release);
++                }
++            }
+             complete_task(f);
+             reset_task_cur(c, ttd, t->frame_idx);
+             continue;

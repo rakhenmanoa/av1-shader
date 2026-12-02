@@ -43,7 +43,7 @@ Gains estimés à partir des profils ; à confirmer par mesure.
 
 | # | Idée | Gain CPU estimé (ms/image) | Effet sur la vitesse | Effort |
 |---|---|---|---|---|
-| 1 | Supprimer les tâches de reconstruction CPU fantômes de dav1d en mode multi-fils | 1 à 3 (2 fils ou plus) | un peu plus rapide en multi-fils | moyen (patch dav1d) |
+| 1 | Supprimer les tâches de reconstruction CPU fantômes de dav1d en mode multi-fils — **fait** (passe 1 seule) | 1 à 3 (2 fils ou plus) | un peu plus rapide en multi-fils | moyen (patch dav1d) |
 | 2 | Pont parallèle : plusieurs images traitées en même temps (état du pont par image) | environ 0 | multi-fils : de ~110 vers ~130-140 images/s | élevé |
 | 3 | Fusionner les classes d'opérations d'un même niveau en un seul shader (moins de commandes Vulkan) | 0,3 à 0,6 (fil GPU + pilote) | léger | élevé |
 | 4 | Parcours maison au lieu de rejouer le code de reconstruction de dav1d | 0,5 à 0,8 | léger | élevé, risqué |
