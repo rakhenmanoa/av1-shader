@@ -30,7 +30,7 @@ typedef struct FrameSet {
 struct Av1Recon {
     FrameSet fs[VK_SLOTS], *F, *rd;   /* F : trame en préparation ; rd : trame lisible */
     int cur;                          /* emplacement de la prochaine trame */
-    int32_t *map_buf[3];              /* cartes de niveaux, réutilisées */
+    uint16_t *map_buf[3];             /* cartes de niveaux, réutilisées */
     size_t map_cap[3];
     int pq[VK_SLOTS], npq;            /* emplacements soumis, pas encore attendus (ordre) */
     VkCtx *vk;
@@ -188,7 +188,7 @@ const uint16_t *av1_recon_row(const Av1Recon *r, int plane, int y)
 /* ---- niveaux -------------------------------------------------------------- */
 
 typedef struct Map {
-    int32_t *v;
+    uint16_t *v;
     int cw, ch;   /* en cellules de 4x4 pixels */
 } Map;
 
@@ -199,21 +199,25 @@ static int map_max(const Map *m, int x0, int y0, int x1, int y1)
     int cx0 = x0 >> 2, cy0 = y0 >> 2, cx1 = (x1 + 3) >> 2, cy1 = (y1 + 3) >> 2;
     if (cx1 > m->cw) cx1 = m->cw;
     if (cy1 > m->ch) cy1 = m->ch;
-    int r = 0;
-    for (int y = cy0; y < cy1; y++)
-        for (int x = cx0; x < cx1; x++)
-            if (m->v[y * m->cw + x] > r) r = m->v[y * m->cw + x];
-    return r;
+    const int n = cx1 - cx0;
+    unsigned r = 0;
+    for (int y = cy0; y < cy1; y++) {
+        const uint16_t *row = m->v + (size_t)y * m->cw + cx0;
+        for (int x = 0; x < n; x++) r = row[x] > r ? row[x] : r;
+    }
+    return (int)r;
 }
-
 static void map_set(Map *m, int x0, int y0, int x1, int y1, int v)
 {
     int cx0 = x0 >> 2, cy0 = y0 >> 2, cx1 = (x1 + 3) >> 2, cy1 = (y1 + 3) >> 2;
     if (cx1 > m->cw) cx1 = m->cw;
     if (cy1 > m->ch) cy1 = m->ch;
-    for (int y = cy0; y < cy1; y++)
-        for (int x = cx0; x < cx1; x++)
-            m->v[y * m->cw + x] = v;
+    const int n = cx1 - cx0;
+    const uint16_t vv = (uint16_t)v;
+    for (int y = cy0; y < cy1; y++) {
+        uint16_t *row = m->v + (size_t)y * m->cw + cx0;
+        for (int x = 0; x < n; x++) row[x] = vv;
+    }
 }
 
 /* classe d'exécution : 0 prédictions (une invocation), 1 compensation,
@@ -261,12 +265,13 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         const size_t need = (size_t)maps[p].cw * maps[p].ch + 1;
         if (r->map_cap[p] < need) {
             free(r->map_buf[p]);
-            r->map_buf[p] = malloc(need * 4);
+            r->map_buf[p] = malloc(need * 2);
             r->map_cap[p] = r->map_buf[p] ? need : 0;
         }
         maps[p].v = r->map_buf[p];
-        memset(maps[p].v, 0, need * 4);
+        memset(maps[p].v, 0, need * 2);
     }
+    const double tq0 = now_us();
     int32_t *level = malloc((size_t)(n + 1) * 4);
     int maxl = 0;
     for (int i = 0; i < n; i++) {
@@ -305,6 +310,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             map_set(m, o->x, o->y, o->x + o->w, o->y + o->h, level[i]);
     }
 
+    const double tq1 = now_us();
     /* tri par (niveau, prédiction avant résidu) */
     const int nkeys = NCLS * (maxl + 1);
     uint32_t *start = calloc((size_t)nkeys + 1, 4);
@@ -390,6 +396,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         }
     if (cur_slot < 0) cur_slot = 0;
 
+    const double tq2 = now_us();
     if (vk_buf_reserve(vk, &r->F->bmask, (fr->n_mask ? fr->n_mask : 1) * 4) ||
         vk_buf_reserve(vk, &r->F->blf, (size_t)(64 + (fr->n_lf ? fr->n_lf : 1) * 8) * 4) ||
         vk_buf_reserve(vk, &r->F->blev, fr->n_lflev ? fr->n_lflev : 4) ||
@@ -412,6 +419,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         r->F->bpix.no_up = 0; r->F->bpix2.no_up = 1; r->F->bpix3.no_up = 1;
         r->F->bpix.no_down = r->F->bpix2.no_down = r->F->bpix3.no_down = 1;
     }
+    const double tq3 = now_us();
     Av1Op *sorted = r->F->bops.map;
     for (int i = 0; i < n; i++) {
         Av1Op *d = &sorted[fill[NCLS * level[i] + op_class(ops[i].kind)]++];
@@ -424,6 +432,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             d->e[8] = (int32_t)refoff[ops[i].e[8]][d->plane];
         }
     }
+    const double tq4 = now_us();
     if (n_up) {
         if (vk_buf_reserve(vk, &r->F->bup, ((VkDeviceSize)n_up * refsz * 2 + 3) & ~(VkDeviceSize)3)) {
             free(level); free(start); free(fill);
@@ -458,6 +467,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     if (!vk->use_staging) memset(r->F->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
     if (fr->n_coefs) memcpy(r->F->bcoef.map, fr->coefs, fr->n_coefs * (fr->coef_bytes ? fr->coef_bytes : 4));
 
+    const double tq5 = now_us();
     VkBuf *bp[4] = { &r->F->bops, &r->F->bpool, &r->F->bpix, &r->F->bac };
     VkBuf *br_[3] = { &r->F->bops, &r->F->bcoef, &r->F->bpix };
     vk_pipe_bind(vk, &r->pred, bp);
@@ -614,6 +624,9 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     /* les pointeurs de constantes doivent rester valides : pcs ne bouge plus ici */
     for (size_t k = 0; k < ns; k++) steps[k].pc = &pcs[k];
     r->st.plan_us = now_us() - t0;
+    { static double a, b, cc, d1, d2, d3, d4; static int k; a += tq0 - t0; b += tq1 - tq0; cc += tq2 - tq1;
+      d1 += tq3 - tq2; d2 += tq4 - tq3; d3 += tq5 - tq4; d4 += now_us() - tq5;
+      if (getenv("AV1GPU_PT") && ++k % 20 == 0) fprintf(stderr, "planif (µs/trame) : cartes %.0f, niveaux %.0f, tri+refs %.0f, réserve %.0f, ops %.0f, copies %.0f, liaisons+étapes %.0f\n", a / k, b / k, cc / k, d1 / k, d2 / k, d3 / k, d4 / k); }
     r->st.gpu_us = vk_run_steps(vk, steps, ns);
     if (vk->async) r->pq[r->npq++] = myslot;
     else r->rd = r->F;
