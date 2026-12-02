@@ -230,7 +230,7 @@ typedef struct QItem {
     Dav1dFrameHeader hdr;
     Av1P1Bufs bufs;
 } QItem;
-#define NQ 3
+#define NQ 8   /* éléments en file : une trame donne deux éléments (données, affichage) */
 static QItem qitems[NQ];
 static int q_head, q_count, q_on;
 static pthread_mutex_t q_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -527,7 +527,7 @@ int main(int argc, char **argv)
     while (first < argc && argv[first][0] == '-') {
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
-        else if (!strcmp(argv[first], "-t") && first + 1 < argc) { nthreads = atoi(argv[++first]); if (nthreads == 2 && !fdelay) fdelay = 2; }
+        else if (!strcmp(argv[first], "-t") && first + 1 < argc) { nthreads = atoi(argv[++first]); if (!fdelay) fdelay = nthreads == 2 ? 2 : nthreads > 2 ? 4 : 0; }
         else if (!strcmp(argv[first], "-fd") && first + 1 < argc) fdelay = atoi(argv[++first]);
         else if (!strcmp(argv[first], "-nocmp")) nocmp = 1;
         else if (!strcmp(argv[first], "-fast")) fast = 1;
