@@ -1,0 +1,61 @@
+# Optimisations : état et pistes restantes
+
+## Mesures de référence (2 décembre 2026)
+
+PC : Intel Core i7 (6 cœurs), RTX 2060, `video1080.ivf` (1080p, 60 images/s,
+1200 images, une seule tuile). dav1d 1.5.5 avec assembleur. Décodage brut, sans
+affichage (`test_recon -play -fast`).
+
+| Fils | dav1d (CPU seul) | av1gpu (CPU + RTX 2060) |
+|---|---|---|
+| 1 | 62 images/s, 15,3 ms CPU/image | 86 images/s, 14,2 ms CPU/image |
+| 2 | 111 images/s, 16,2 ms CPU/image | 97 images/s, 18,3 ms CPU/image |
+| tous / 4 | 138 images/s, 20,0 ms CPU/image | 110 images/s, 18,8 ms CPU/image |
+
+Répartition du CPU en mode 1 fil (environ 14 ms/image) : lecture entropique de
+dav1d environ 7 à 8 ms, pont environ 2 ms (parcours 1,2, filtres 0,3,
+coefficients 0,5), fil GPU environ 1,2 ms (dont planification 1,1), pilote
+NVIDIA (fil `[vkrt] Analysis`) environ 1,2 ms.
+
+La lecture entropique est une chaîne séquentielle (avec une seule tuile, chaque
+image dépend des probabilités d'une image précédente) et déjà en assembleur
+dans dav1d : elle fixe le plafond de vitesse, le même pour dav1d et pour av1gpu.
+
+Outils de mesure : `AV1GPU_THREADS=1` (CPU de chaque fil), `AV1GPU_PT=1`
+(détail de la planification), `AV1GPU_FT=1` (enregistrement des filtres).
+Mesurer chargeur branché : l'état du portable (chaleur, alimentation) fait
+varier les résultats de 1 à 2 ms/image.
+
+## Déjà fait
+
+Mode lecture sans passe 2 CPU de dav1d, dav1d avec assembleur, tampons GPU
+réutilisés, transferts limités, GPU asynchrone (2 trames en vol), fil séparé
+pour la reconstruction et l'affichage, conversion d'affichage sur le GPU,
+coefficients compacts (16 bits), barrières seulement entre niveaux, pixels
+16 bits sur le GPU, déblocage enregistré par appel (masques et niveaux),
+boucle CDEF maison, tables d'adresses du pont, opérations GPU sur 64 octets,
+descripteurs réécrits seulement quand un tampon change, un fil dav1d par défaut,
+affichage dans l'ordre de dav1d avec synchronisation verticale.
+
+## Pistes restantes
+
+Gains estimés à partir des profils ; à confirmer par mesure.
+
+| # | Idée | Gain CPU estimé (ms/image) | Effet sur la vitesse | Effort |
+|---|---|---|---|---|
+| 1 | Supprimer les tâches de reconstruction CPU fantômes de dav1d en mode multi-fils | 1 à 3 (2 fils ou plus) | un peu plus rapide en multi-fils | moyen (patch dav1d) |
+| 2 | Pont parallèle : plusieurs images traitées en même temps (état du pont par image) | environ 0 | multi-fils : de ~110 vers ~130-140 images/s | élevé |
+| 3 | Fusionner les classes d'opérations d'un même niveau en un seul shader (moins de commandes Vulkan) | 0,3 à 0,6 (fil GPU + pilote) | léger | élevé |
+| 4 | Parcours maison au lieu de rejouer le code de reconstruction de dav1d | 0,5 à 0,8 | léger | élevé, risqué |
+| 5 | Masques de déblocage calculés par le GPU au lieu de la passe 1 de dav1d | 0,2 à 0,3 | léger | élevé |
+| 6 | Coefficients écrits directement par le pont dans la mémoire d'envoi au GPU | environ 0,2 | nul | moyen |
+| 7 | Planification (niveaux) sur le GPU, opérations envoyées sans tri | 0,3 à 0,5, incertain | nul | très élevé |
+| 8 | Sauter les copies de pixels de bord intra pendant le parcours (patch dav1d) | environ 0,1 | nul | faible |
+
+Total si tout aboutit : environ 2 à 2,5 ms/image en mode 1 fil
+(14,2 → 11,7-12 ms) et jusqu'à 4 à 5 ms en multi-fils (18,3 → 13-14 ms,
+vitesse proche de dav1d). Ordre conseillé : 1, puis 3 et 6, ensuite 4, 2, 5, 7.
+
+Hors décodeur : une vidéo encodée avec plusieurs tuiles (par exemple
+`--tile-columns 2` dans SVT-AV1) rend la lecture entropique parallèle ; c'est le
+seul levier qui dépasse le plafond actuel.

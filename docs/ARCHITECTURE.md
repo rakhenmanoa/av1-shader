@@ -270,3 +270,8 @@ références, envois de références) stockent un pixel sur 16 bits
 (`GL_EXT_shader_16bit_storage`, fonctionnalité Vulkan `storageBuffer16BitAccess`,
 exigée). Les shaders lisent `uint(a[i])` et écrivent `a[i] = uint16_t(v)` : les calculs
 restent en 32 bits, seule la mémoire est divisée par deux.
+
+## Optimisations
+
+Mesures de référence, travail déjà fait et pistes restantes avec leurs gains
+estimés : voir [OPTIMISATIONS.md](OPTIMISATIONS.md).
