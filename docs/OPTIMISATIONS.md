@@ -51,10 +51,33 @@ Gains estimés à partir des profils ; à confirmer par mesure.
 | 6 | Coefficients écrits directement par le pont dans la mémoire d'envoi au GPU | environ 0,2 | nul | moyen |
 | 7 | Planification (niveaux) sur le GPU, opérations envoyées sans tri | 0,3 à 0,5, incertain | nul | très élevé |
 | 8 | Sauter les copies de pixels de bord intra pendant le parcours (patch dav1d) | environ 0,1 | nul | faible |
+| 9 | Déquantification des coefficients sur le GPU (envoyer les jetons bruts et la table de quantification) | moins de 0,2 | nul | moyen |
+| 10 | Pont sur un autre cœur que la lecture entropique, même en mode 1 fil (la chaîne critique ne garde que la lecture) | environ 0 (plus si combiné à la piste 1) | 1 fil : de ~86 vers ~120-130 images/s | moyen à élevé |
 
 Total si tout aboutit : environ 2 à 2,5 ms/image en mode 1 fil
 (14,2 → 11,7-12 ms) et jusqu'à 4 à 5 ms en multi-fils (18,3 → 13-14 ms,
-vitesse proche de dav1d). Ordre conseillé : 1, puis 3 et 6, ensuite 4, 2, 5, 7.
+vitesse proche de dav1d).
+
+## Analyse de la lecture entropique (passe 1 de dav1d)
+
+Profil sur une vidéo 1080p (part de la passe 1) et lecture du code
+(`src/recon_tmpl.c`, `decode_coefs`) :
+
+| Partie | Part | Peut sortir de la chaîne séquentielle ? |
+|---|---|---|
+| Décodage arithmétique (`msac`, assembleur) | ~30 % | non : c'est la lecture elle-même |
+| Coefficients (`decode_coefs`) : contextes et jetons | ~55 % | non : chaque contexte dépend des coefficients déjà lus |
+| … dont déquantification (multiplication + décalage par coefficient non nul) | ~1 à 2 % | oui (piste 9), gain minime |
+| Prédiction des vecteurs de mouvement (`refmvs`) | ~7 % | non : la liste des candidats sert à interpréter les symboles suivants |
+| Masques de déblocage (`lf_mask`) | ~3 % | oui (piste 5) : ne servent qu'au filtrage |
+| Reste de `decode_b` (modes, partitions, contextes) | le reste | non |
+
+Seuls 4 à 5 % de la passe 1 ne servent pas à la lecture (environ 0,3 à
+0,4 ms/image). Le vrai gain « de concert » est ailleurs : sortir le pont de la
+chaîne critique (pistes 1, 2 et 10), pour que le cœur de lecture ne fasse plus
+que lire pendant que le pont et le GPU traitent les images précédentes.
+
+Ordre conseillé mis à jour : 1, puis 5 et 10, puis 3 et 6, ensuite 4, 2, 7, 9, 8.
 
 Hors décodeur : une vidéo encodée avec plusieurs tuiles (par exemple
 `--tile-columns 2` dans SVT-AV1) rend la lecture entropique parallèle ; c'est le
