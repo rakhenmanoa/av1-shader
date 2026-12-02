@@ -174,7 +174,42 @@ static void flush_pending(Ctx *c)
  * affichage de l'autre. Le rappel copie les données de la trame dans une file. */
 #include <pthread.h>
 #include <sys/resource.h>
+#include <dirent.h>
+#include <unistd.h>
 static double CPU0;
+typedef struct ThrCpu { int tid; double ms; char name[32]; } ThrCpu;
+static ThrCpu thr0[64];
+static int n_thr0;
+static int thr_snapshot(ThrCpu *o, int max)
+{
+    DIR *dd = opendir("/proc/self/task");
+    struct dirent *de;
+    const double tck = (double)sysconf(_SC_CLK_TCK);
+    int k = 0;
+    while (dd && k < max && (de = readdir(dd))) {
+        if (de->d_name[0] == '.') continue;
+        char pth[300], buf[512];
+        o[k].tid = atoi(de->d_name);
+        snprintf(o[k].name, sizeof o[k].name, "?");
+        snprintf(pth, sizeof pth, "/proc/self/task/%s/comm", de->d_name);
+        FILE *fc = fopen(pth, "r");
+        if (fc) { if (fgets(o[k].name, sizeof o[k].name, fc)) o[k].name[strcspn(o[k].name, "\n")] = 0; fclose(fc); }
+        snprintf(pth, sizeof pth, "/proc/self/task/%s/stat", de->d_name);
+        FILE *fs = fopen(pth, "r");
+        if (!fs) continue;
+        unsigned long ut = 0, stt = 0;
+        if (fgets(buf, sizeof buf, fs)) {
+            const char *pp = strrchr(buf, ')');
+            if (pp && sscanf(pp + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &stt) == 2) {
+                o[k].ms = (ut + stt) * 1000.0 / tck;
+                k++;
+            }
+        }
+        fclose(fs);
+    }
+    if (dd) closedir(dd);
+    return k;
+}
 static double cpu_ms(void)
 {
     struct rusage ru;
@@ -203,7 +238,8 @@ static double thr_cpu_ms(pthread_t th)
     if (pthread_getcpuclockid(th, &cid) || clock_gettime(cid, &s)) return 0;
     return s.tv_sec * 1e3 + s.tv_nsec / 1e6;
 }
-static double cpu_cons, cpu_pont;
+static double cpu_cons, cpu_pont, cpu_pont0, cpu_main0;
+static pthread_t main_thr;
 
 static QItem *q_reserve(void)
 {
@@ -225,7 +261,7 @@ static void q_push(void)
 static void on_frame_q(void *opaque, const Av1P1Frame *fr)
 {
     const double t0 = tnow();
-    if (!pont_thr_ok) { pont_thr = pthread_self(); pont_thr_ok = 1; }
+    if (!pont_thr_ok) { pont_thr = pthread_self(); pont_thr_ok = 1; cpu_pont0 = pthread_equal(pont_thr, main_thr) ? cpu_main0 : 0; }
     cpu_pont = thr_cpu_ms(pont_thr);
     QItem *it = q_reserve();
     it->end = 0;
@@ -453,6 +489,9 @@ int main(int argc, char **argv)
     q_on = async_play;
     av1_recon_set_out8(c.rec, play && want_win_any() && !getenv("AV1GPU_CPU_OUT"), y4m_out != NULL || !play || getenv("AV1GPU_CHECK_OUT8") != NULL);
     CPU0 = cpu_ms();
+    main_thr = pthread_self();
+    cpu_main0 = thr_cpu_ms(main_thr);
+    n_thr0 = thr_snapshot(thr0, 64);
     T_wall0 = tnow();
     for (int i = first; i < argc; i++) bad += run(&c, argv[i]);
     {
@@ -460,9 +499,18 @@ int main(int argc, char **argv)
         {
             const double cpu = cpu_ms() - CPU0;
             printf("CPU : %.1f ms/trame au total, soit %.2f cœurs occupés en moyenne\n", cpu / n, cpu / wall);
+            if (getenv("AV1GPU_THREADS")) {   /* CPU de chaque fil pendant le décodage (Linux) */
+                ThrCpu now[64];
+                const int nn = thr_snapshot(now, 64);
+                for (int i = 0; i < nn; i++) {
+                    double ms = now[i].ms;
+                    for (int j = 0; j < n_thr0; j++) if (thr0[j].tid == now[i].tid) ms -= thr0[j].ms;
+                    if (ms / n >= 0.1) printf("  fil %-16s %6.2f ms/trame\n", now[i].name, ms / n);
+                }
+            }
             if (q_on && pont_thr_ok)
-                printf("CPU par fil (ms/trame) : GPU+affichage %.1f, pont %.1f, reste (lecture dav1d, principal, pilote) %.1f\n",
-                       cpu_cons / n, cpu_pont / n, (cpu - cpu_cons - cpu_pont) / n);
+                printf(nthreads > 1 ? "CPU par fil (ms/trame) : GPU+affichage %.1f, pont %.1f, reste (lecture dav1d, principal, pilote) %.1f\n" : "CPU par fil (ms/trame) : GPU+affichage %.1f, lecture dav1d + pont %.1f, reste (pilote, autres) %.1f\n",
+                       cpu_cons / n, (cpu_pont - cpu_pont0) / n, (cpu - cpu_cons - (cpu_pont - cpu_pont0)) / n);
         }
         { const double *q = av1p1_timers();
           printf("Dans le pont (ms/trame) : statistiques %.1f, parcours %.1f, filtres %.1f, build_jobs %.1f, mise à zéro coefs %.1f\n", q[0] / n, q[1] / n, q[2] / n, q[3] / n, q[4] / n); }
