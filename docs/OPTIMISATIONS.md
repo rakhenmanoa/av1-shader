@@ -83,3 +83,21 @@ Ordre conseillé mis à jour : 1, puis 5 et 10, puis 3 et 6, ensuite 4, 2, 7, 9,
 Hors décodeur : une vidéo encodée avec plusieurs tuiles (par exemple
 `--tile-columns 2` dans SVT-AV1) rend la lecture entropique parallèle ; c'est le
 seul levier qui dépasse le plafond actuel.
+
+
+## Côté GPU (vidéos légères : YouTube 1080p et 4K)
+
+Mesures RTX 2060 (`AV1GPU_GPROF=1`) : le temps GPU vient surtout des niveaux,
+et une bonne part de la traîne de petits niveaux. YouTube 1080p : 20 niveaux
+de moins de 16 opérations par image à environ 23 µs chacun, 9 niveaux de 16 à
+63 opérations à environ 56 µs ; le gros niveau de compensation de mouvement
+coûte environ 600 µs.
+
+| Piste | État |
+|---|---|
+| 3 images en vol sur le GPU | **fait** ; sans effet mesurable (3,0 ms par image dans les deux cas), le GPU est le goulot |
+| Profilage GPU par étape et par largeur de niveau (`AV1GPU_GPROF=1`) | **fait** |
+| Prédiction intra : un workgroup par opération (lignes réparties sur 64 invocations) au lieu d'une invocation par bloc | **fait** : la latence d'un petit niveau ne dépend plus d'un seul fil |
+| Résidu joint à sa prédiction dans le même workgroup (un niveau au lieu de deux) | **fait** : -20 % de niveaux en intra, -30 % sur rav1e (`AV1GPU_NOJOIN=1` pour comparer) |
+| Regrouper les images indépendantes dans les mêmes niveaux | **reportée** : seulement 4 à 5 % des images YouTube ne référencent pas la précédente ; 50 % sur `video1080.ivf`, mais là c'est la lecture entropique qui limite |
+| Joindre aussi la compensation de mouvement et ses résidus | à faire : un niveau de moins par image inter (une barrière, environ 25 µs) |
