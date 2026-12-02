@@ -492,6 +492,73 @@ static void cdef_rec(int w, int h, void *dst, int pri, int sec, int damping, int
     e[4] = pri; e[5] = sec; e[6] = damping; e[7] = edges;
 }
 
+/* Enregistrement direct (même format que cdef_rec), position connue */
+static void cdef_put(Bridge *br, int x, int y, int pl, int w, int h, int pri, int sec, int damping, int edges)
+{
+    const Dav1dFrameContext *f = br->cur_f;
+    if (br->cdefe_n + 8 > br->cdefe_cap) {
+        br->cdefe_cap = br->cdefe_cap ? br->cdefe_cap * 2 : 1 << 16;
+        br->cdefe = realloc(br->cdefe, br->cdefe_cap * sizeof(int32_t));
+    }
+    int32_t *e = &br->cdefe[br->cdefe_n];
+    br->cdefe_n += 8;
+    e[0] = x; e[1] = y; e[2] = pl;
+    e[3] = w | (h << 8) | ((f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444) << 16) |
+           ((f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420) << 17) |
+           ((f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I422) << 18);
+    e[4] = pri; e[5] = sec; e[6] = damping; e[7] = edges;
+}
+
+/* Décisions de dav1d_cdef_brow (cdef_apply_tmpl.c) pour toute la trame, sans
+ * toucher aux pixels : blocs sautés, forces, bords disponibles. La direction et
+ * la variance (donc l'ajustement de force) sont calculées par le GPU. */
+static void cdef_frame(Bridge *br, const Dav1dFrameContext *f)
+{
+    const int bm8 = f->cur.p.bpc - 8;
+    const int damping = f->frame_hdr->cdef.damping + bm8;
+    const enum Dav1dPixelLayout layout = f->cur.p.layout;
+    const int ss_hor = layout != DAV1D_PIXEL_LAYOUT_I444, ss_ver = layout == DAV1D_PIXEL_LAYOUT_I420;
+    const int uvw = layout == DAV1D_PIXEL_LAYOUT_I444 ? 8 : 4;
+    const int uvh = layout == DAV1D_PIXEL_LAYOUT_I420 ? 4 : 8;
+    const int sb64w = f->sb128w << 1;
+    for (int by = 0; by < f->bh; by += 2) {
+        const Av1Filter *lflvl = f->lf.mask + (by >> 5) * f->sb128w;
+        const int by_idx = (by & 30) >> 1;
+        const int etb = (by > 0 ? CDEF_HAVE_TOP : 0) | (by + 2 < f->bh ? CDEF_HAVE_BOTTOM : 0);
+        for (int sbx = 0; sbx < sb64w; sbx++) {
+            const int sb128x = sbx >> 1;
+            const int sb64_idx = ((by & 16) >> 3) + (sbx & 1);
+            const int cdef_idx = lflvl[sb128x].cdef_idx[sb64_idx];
+            if (cdef_idx == -1) continue;
+            const int y_lvl = f->frame_hdr->cdef.y_strength[cdef_idx];
+            const int uv_lvl = f->frame_hdr->cdef.uv_strength[cdef_idx];
+            if (!y_lvl && !uv_lvl) continue;
+            const uint16_t (*noskip_row)[2] = &lflvl[sb128x].noskip_mask[by_idx];
+            const unsigned noskip = (unsigned)noskip_row[0][1] << 16 | noskip_row[0][0];
+            const int y_pri = (y_lvl >> 2) << bm8;
+            int y_sec = y_lvl & 3;
+            y_sec += y_sec == 3;
+            y_sec <<= bm8;
+            const int uv_pri = (uv_lvl >> 2) << bm8;
+            int uv_sec = uv_lvl & 3;
+            uv_sec += uv_sec == 3;
+            uv_sec <<= bm8;
+            const int bx_end = imin((sbx + 1) * 16, f->bw);
+            for (int bx = sbx * 16; bx < bx_end; bx += 2) {
+                if (!(noskip & (3U << (bx & 30)))) continue;
+                const int edges = etb | (bx > 0 ? CDEF_HAVE_LEFT : 0) | (bx + 2 < f->bw ? CDEF_HAVE_RIGHT : 0);
+                if (y_pri || y_sec)
+                    cdef_put(br, bx * 4, by * 4, 0, 8, 8, y_pri, y_sec, damping, edges);
+                if (uv_lvl && layout != DAV1D_PIXEL_LAYOUT_I400)
+                    for (int pl = 1; pl <= 2; pl++)
+                        cdef_put(br, bx * 4 >> ss_hor, by * 4 >> ss_ver, pl, uvw, uvh, uv_pri, uv_sec, damping - 1, edges);
+            }
+        }
+    }
+}
+
+static int cmp8(const void *a, const void *b) { return memcmp(a, b, 32); }
+
 #define CDEF_FN(name, w, h) \
     static void name(void *dst, ptrdiff_t st, const void *l, const void *t, const void *b, \
                      int pri, int sec, int dir, int damping, int edges, int bd) \
@@ -1132,8 +1199,27 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     { double tq = p1_now(); p1_t[5] += tq - tm0; p1_t[2] += tq - tm0; tm0 = tq; }
     br->cdefe_n = 0;
     if ((br->flags & AV1P1_CDEF) && f->seq_hdr->cdef) {
-        Dav1dTaskContext *const tc = dav1d_av1gpu_taskctx(f);
-        for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_cdef(tc, sby);
+        static int mode = -1;   /* 0 : boucle maison ; 1 : boucle de dav1d ; 2 : les deux, comparées */
+        if (mode < 0) mode = getenv("AV1GPU_CDEF_CHECK") ? 2 : getenv("AV1GPU_CDEF_DAV1D") ? 1 : 0;
+        if (mode) {
+            Dav1dTaskContext *const tc = dav1d_av1gpu_taskctx(f);
+            for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_cdef(tc, sby);
+        }
+        if (mode != 1) {
+            const size_t n_ref = br->cdefe_n;
+            cdef_frame(br, f);
+            if (mode == 2) {
+                const size_t n_own = br->cdefe_n - n_ref;
+                int32_t *a = br->cdefe, *b = br->cdefe + n_ref;
+                qsort(a, n_ref / 8, 32, cmp8);
+                qsort(b, n_own / 8, 32, cmp8);
+                if (n_own != n_ref || memcmp(a, b, n_ref * 4)) {
+                    fprintf(stderr, "CDEF : enregistrements différents (dav1d %zu, maison %zu)\n", n_ref / 8, n_own / 8);
+                    abort();
+                }
+                br->cdefe_n = n_ref;
+            }
+        }
     }
     { double tq = p1_now(); p1_t[6] += tq - tm0; p1_t[2] += tq - tm0; tm0 = tq; }
     br->lre_n = 0;
