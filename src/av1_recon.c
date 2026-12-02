@@ -40,7 +40,8 @@ struct Av1Recon {
     VkCtx *vk;
     VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8, fused;
     int fuse;                   /* un dispatch par niveau (recon_fused) */
-    int want_out8, keep_full;   /* sortie 8 bits pour l'affichage ; garder aussi l'image complète */
+    int want_out8, keep_full;
+    int discard;                /* personne ne lit les pixels : pas de relecture de l'image finale */   /* sortie 8 bits pour l'affichage ; garder aussi l'image complète */
     /* références gardées par le GPU : atlas de NSLOT trames (plans serrés) */
     VkBuf atlas;
     int atlas_ok, a_w, a_h;
@@ -260,6 +261,7 @@ const uint8_t *av1_recon_present_buf(const Av1Recon *r, int *w, int *h)
     return r->bpres.map;
 }
 void av1_recon_set_out8(Av1Recon *r, int on, int keep_full) { r->want_out8 = on; r->keep_full = keep_full; }
+void av1_recon_set_discard(Av1Recon *r, int on) { r->discard = on; }
 const uint8_t *av1_recon_out8(const Av1Recon *r, int *w, int *h)
 {
     if (!r->want_out8 || !r->rd->bout8.map) return NULL;
@@ -586,6 +588,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
      * au même indice, seulement pour COMP et le warp */
     _Static_assert(offsetof(Av1Op, e) == 64, "Av1Op : e[] doit commencer à l'octet 64");
     int32_t *sorted = r->F->bops.map, *ext = r->F->bext.map;
+    uint32_t ext_end = 0;   /* e[] n'est envoyé que jusqu'à la dernière opération qui en a */
     for (int i = 0; i < n; i++) {
         const Av1Op *s = &ops[i];
         const uint32_t pos = fill[NCLS * level[i] + cls[i]]++;
@@ -598,14 +601,16 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             Av1Op *dd = (Av1Op *)d;   /* champs < 64 octets seulement */
             dd->tile_w4 = (int32_t)refoff[s->tile_w4][s->plane];
             dd->tile_h4 = refw[s->tile_w4][s->plane];
-            if (s->mode == 10) memcpy(ext + (size_t)pos * 16, s->e, 16);
+            if (s->mode == 10) { memcpy(ext + (size_t)pos * 16, s->e, 16); if (pos + 1 > ext_end) ext_end = pos + 1; }
         } else if (s->kind == AV1_OP_COMP) {
+            if (pos + 1 > ext_end) ext_end = pos + 1;
             int32_t *x = ext + (size_t)pos * 16;
             memcpy(x, s->e, 64);
             x[0] = (int32_t)refoff[s->e[0]][s->plane];
             x[8] = (int32_t)refoff[s->e[8]][s->plane];
         }
     }
+    r->F->bext.size = ext_end ? (VkDeviceSize)ext_end * 64 : 4;
     const double tq4 = now_us();
     if (n_up) {
         if (vk_buf_reserve(vk, &r->F->bup, ((VkDeviceSize)n_up * refsz * 2 + 3) & ~(VkDeviceSize)3)) {
@@ -671,7 +676,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     if (fr->n_cdef) memcpy(r->F->bcdef.map, fr->cdef, (size_t)fr->n_cdef * 32);
     VkBuf *cbuf = fr->n_cdef ? &r->F->bpix2 : &r->F->bpix;
     r->F->bfin = fr->n_lr ? &r->F->bpix3 : cbuf;
-    r->F->bfin->no_down = r->want_out8 && !r->keep_full;
+    r->F->bfin->no_down = (r->want_out8 && !r->keep_full) || r->discard;
     const int o8w = fr->width & ~1, o8h = fr->height & ~1;
     const size_t o8words = ((size_t)o8w * o8h * 3 / 2 + 3) / 4;
     if (r->want_out8) {

@@ -47,6 +47,9 @@ const uint8_t *av1_recon_present_buf(const Av1Recon *r, int *w, int *h);
  * puis U et V W/2*H/2, W et H rendus pairs). Sans keep_full, l'image complète
  * n'est plus relue (av1_recon_pixel/row deviennent invalides). */
 void av1_recon_set_out8(Av1Recon *r, int on, int keep_full);
+/* Les pixels ne sont lus par personne (mesure de vitesse) : l'image finale reste
+ * en VRAM, seule la référence de l'atlas est gardée. */
+void av1_recon_set_discard(Av1Recon *r, int on);
 const uint8_t *av1_recon_out8(const Av1Recon *r, int *w, int *h);
 double av1_recon_sync(Av1Recon *r);
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y);

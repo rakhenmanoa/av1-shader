@@ -580,6 +580,8 @@ int main(int argc, char **argv)
     if (q_on && !getenv("AV1GPU_COEF_COPY")) av1p1_set_coef_alloc(av1_recon_coef_alloc, c.rec);
     disp_order = q_on && want_win_any() && !getenv("AV1GPU_DECODE_ORDER");
     av1_recon_set_out8(c.rec, play && want_win_any() && !getenv("AV1GPU_CPU_OUT"), y4m_out != NULL || !play || getenv("AV1GPU_CHECK_OUT8") != NULL);
+    /* lecture sans fenêtre ni fichier : rien ne lit les pixels, ne pas les relire depuis la VRAM */
+    av1_recon_set_discard(c.rec, play && !want_win_any() && !y4m_out && !getenv("AV1GPU_READBACK"));
     CPU0 = cpu_ms();
     main_thr = pthread_self();
     cpu_main0 = thr_cpu_ms(main_thr);
