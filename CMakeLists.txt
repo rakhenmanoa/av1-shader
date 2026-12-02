@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_out8)
+set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_out8 recon_fused)
 set(SPV_HEADERS)
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
@@ -22,6 +22,8 @@ foreach(s ${SHADERS})
     DEPENDS ${CMAKE_SOURCE_DIR}/shaders/${s}.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl
             ${CMAKE_SOURCE_DIR}/shaders/msac.glsl ${CMAKE_SOURCE_DIR}/shaders/ipred.glsl
             ${CMAKE_SOURCE_DIR}/shaders/ipred_tables.glsl ${CMAKE_SOURCE_DIR}/shaders/mc_tables.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/recon_pred_body.glsl ${CMAKE_SOURCE_DIR}/shaders/recon_mc_body.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/recon_comp_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl
     COMMENT "Compilation du shader ${s}.comp")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
@@ -32,7 +34,7 @@ add_custom_command(
   OUTPUT ${out}
   COMMAND ${GLSLANG} -V --target-env vulkan1.1 -DRECON=1 --vn recon_resid_spv
           -o ${out} ${CMAKE_SOURCE_DIR}/shaders/itx.comp
-  DEPENDS ${CMAKE_SOURCE_DIR}/shaders/itx.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl
+  DEPENDS ${CMAKE_SOURCE_DIR}/shaders/itx.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl
   COMMENT "Compilation du shader itx.comp (reconstruction)")
 list(APPEND SPV_HEADERS ${out})
 # Variantes du banc de vitesse msac : CDF en mémoire globale (g) / partagée (s)

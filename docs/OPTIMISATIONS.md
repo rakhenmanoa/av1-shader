@@ -44,8 +44,8 @@ Gains estimés à partir des profils ; à confirmer par mesure.
 | # | Idée | Gain CPU estimé (ms/image) | Effet sur la vitesse | Effort |
 |---|---|---|---|---|
 | 1 | Supprimer les tâches de reconstruction CPU fantômes de dav1d en mode multi-fils — **fait** (passe 1 seule) | 1 à 3 (2 fils ou plus) | un peu plus rapide en multi-fils | moyen (patch dav1d) |
-| 2 | Pont parallèle : plusieurs images traitées en même temps (état du pont par image) | environ 0 | multi-fils : de ~110 vers ~130-140 images/s | élevé |
-| 3 | Fusionner les classes d'opérations d'un même niveau en un seul shader (moins de commandes Vulkan) | 0,3 à 0,6 (fil GPU + pilote) | léger | élevé |
+| 2 | Pont parallèle : plusieurs images traitées en même temps (état du pont par image) — **reportée** : mesuré sur la RTX 2060 en `-t 2`, le pont prend 1,8 ms par image sur son propre fil pour 9,8 ms par image ; il n'est pas le goulot, la chaîne de lecture entropique l'est | environ 0 | multi-fils : de ~110 vers ~130-140 images/s | élevé |
+| 3 | Fusionner les classes d'opérations d'un même niveau en un seul shader (moins de commandes Vulkan) — **fait** : `recon_fused.comp` inclut les corps inchangés des quatre shaders (`*_body.glsl`), un dispatch par niveau au lieu de quatre au plus (`AV1GPU_NOFUSE=1` rétablit l'ancien chemin) | 0,3 à 0,6 (fil GPU + pilote) | léger | élevé |
 | 4 | Parcours maison au lieu de rejouer le code de reconstruction de dav1d | 0,5 à 0,8 | léger | élevé, risqué |
 | 5 | Masques de déblocage calculés par le GPU au lieu de la passe 1 de dav1d — **écartée pour l'instant** : ils dépendent d'états qui évoluent pendant la lecture (contextes de bord des transformées, niveaux modifiés par superbloc), à sauvegarder bloc par bloc | 0,2 à 0,3 | léger | élevé |
 | 6 | Coefficients écrits directement par le pont dans la mémoire d'envoi au GPU — **fait** : tampons Vulkan prêtés au pont, échangés à chaque trame contre celui d'une trame terminée (`AV1GPU_COEF_COPY=1` rétablit la copie) ; sur hd60 (6 Mo de coefficients par trame) la copie coûtait 1,2 ms par trame | environ 0,2 | nul | moyen |

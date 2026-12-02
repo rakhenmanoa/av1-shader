@@ -18,6 +18,7 @@
 #include "recon_lr_spv.h"
 #include "recon_refcopy_spv.h"
 #include "recon_out8_spv.h"
+#include "recon_fused_spv.h"
 
 #define NSLOT 10
 
@@ -37,7 +38,8 @@ struct Av1Recon {
     size_t map_cap[3];
     int pq[VK_SLOTS], npq;            /* emplacements soumis, pas encore attendus (ordre) */
     VkCtx *vk;
-    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8;
+    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8, fused;
+    int fuse;                   /* un dispatch par niveau (recon_fused) */
     int want_out8, keep_full;   /* sortie 8 bits pour l'affichage ; garder aussi l'image complète */
     /* références gardées par le GPU : atlas de NSLOT trames (plans serrés) */
     VkBuf atlas;
@@ -62,7 +64,7 @@ struct Av1Recon {
 };
 
 typedef struct PC {
-    int32_t i[12];
+    int32_t i[18];
 } PC;
 
 static double now_us(void)
@@ -95,7 +97,8 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->copyup, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->refcopy, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
         vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48) ||
-        vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48)) {
+        vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48) ||
+        vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), 8, 72)) {
         free(r);
         return NULL;
     }
@@ -191,6 +194,7 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->copy);
     vk_pipe_destroy(r->vk, &r->copy2);
     vk_pipe_destroy(r->vk, &r->out8);
+    vk_pipe_destroy(r->vk, &r->fused);
     vk_buf_destroy(r->vk, &r->bpres);
     vk_pipe_destroy(r->vk, &r->lr);
     free(r);
@@ -651,6 +655,11 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     vk_pipe_bind(vk, &r->lf, bl);
     VkBuf *bc[6] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
     vk_pipe_bind(vk, &r->comp, bc);
+    r->fuse = !getenv("AV1GPU_NOFUSE");
+    if (r->fuse) {
+        VkBuf *bf[8] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb };
+        vk_pipe_bind(vk, &r->fused, bf);
+    }
 
     /* étapes : une ou deux par niveau */
     const int bdmax = (1 << (fr->seq->hbd * 2 + 8)) - 1;
@@ -670,6 +679,24 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         if (tot > (uint32_t)r->st.max_width) r->st.max_width = (int)tot;
         if (ns + 8 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
         const size_t lvl_first = ns;     /* les opérations d'un même niveau sont indépendantes */
+        if (r->fuse) {   /* un seul dispatch : [prédictions][MC][résidus][composées] */
+            const uint32_t pwg = (np + 63) / 64;
+            const uint32_t nmc = start[NCLS * l + 2] - start[NCLS * l + 1];
+            const uint32_t nres = start[NCLS * l + 3] - start[NCLS * l + 2];
+            const uint32_t ncp = start[NCLS * l + 4] - start[NCLS * l + 3];
+            const uint32_t twg = pwg + nmc + nres + ncp;
+            if (!twg) continue;
+            const uint32_t gx = twg < 65535 ? twg : 65535, gy = (twg + gx - 1) / gx;
+            pcs[ns] = (PC){ { bdmax, r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
+                              fr->coef_bytes == 2, fr->coef_compact,
+                              (int32_t)start[NCLS * l], (int32_t)np, (int32_t)pwg,
+                              (int32_t)start[NCLS * l + 1], (int32_t)nmc,
+                              (int32_t)start[NCLS * l + 2], (int32_t)nres,
+                              (int32_t)start[NCLS * l + 3], (int32_t)ncp } };
+            steps[ns] = (VkStep){ &r->fused, NULL, gx, gy, 1 };
+            ns++;
+            continue;
+        }
         if (np) {
             pcs[ns] = (PC){ { bdmax, (int32_t)start[NCLS * l], (int32_t)np, 0,
                               r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2], 0, 0 } };

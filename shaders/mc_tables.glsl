@@ -1,3 +1,5 @@
+#ifndef MC_TABLES_GLSL
+#define MC_TABLES_GLSL
 /* Fichier GÉNÉRÉ par tools/gen_mc_tables.c depuis les tables de dav1d. */
 
 // SUBPEL[(type * 15 + (m - 1)) * 8 + tap], type 0..5 comme dav1d
@@ -290,3 +292,5 @@ const int WARP[1544] = int[](
     0, 0, 0, 0, 2, 127, -1, 0, 
     0, 0, 0, 0, 2, 127, -1, 0
 );
+
+#endif
