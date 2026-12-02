@@ -90,6 +90,7 @@ typedef struct VkProf {
     double us[VK_PROF_TAGS]; long n[VK_PROF_TAGS];
     double bus[VK_PROF_BUCKETS]; long bn[VK_PROF_BUCKETS]; long bops[VK_PROF_BUCKETS];
     long frames;
+    double up_us, down_us, gap_us;   /* envois avant, relectures après, GPU inactif entre deux trames */
 } VkProf;
 const VkProf *vk_prof(void);
 

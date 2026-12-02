@@ -342,6 +342,16 @@ static void prof_read(VkCtx *ctx, int s)
     static uint64_t ts[PROF_MAX];
     if (vkGetQueryPoolResults(ctx->dev, profq, (uint32_t)s * PROF_MAX, (uint32_t)n, n * sizeof(uint64_t), ts,
                               sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS) return;
+    uint64_t be[2];
+    if (vkGetQueryPoolResults(ctx->dev, profq, (uint32_t)s * PROF_MAX + PROF_MAX - 2, 2, sizeof(be), be,
+                              sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
+        const double k = ctx->ts_period_ns / 1000.0;
+        prof.up_us += (double)(ts[0] - be[0]) * k;
+        prof.down_us += (double)(be[1] - ts[n - 1]) * k;
+        static uint64_t last_end;
+        if (last_end && be[0] > last_end) prof.gap_us += (double)(be[0] - last_end) * k;
+        last_end = be[1];
+    }
     for (int i = 1; i < n; i++) {
         const double us = (double)(ts[i] - ts[i - 1]) * ctx->ts_period_ns / 1000.0;
         const int t = prof_tag[s][i] < VK_PROF_TAGS ? prof_tag[s][i] : 0;
@@ -400,6 +410,22 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     vkBeginCommandBuffer(cb, &cbbi);
+    if (prof_on < 0) {
+        prof_on = getenv("AV1GPU_GPROF") && ctx->tsq;
+        if (prof_on) {
+            VkQueryPoolCreateInfo qpci = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = PROF_MAX * VK_SLOTS };
+            if (vkCreateQueryPool(ctx->dev, &qpci, NULL, &profq) != VK_SUCCESS) prof_on = 0;
+        }
+    }
+    const int prof_here = prof_on > 0 && nsteps + 3 < PROF_MAX;
+    if (prof_here) {
+        vkCmdResetQueryPool(cb, profq, (uint32_t)slot * PROF_MAX, PROF_MAX);
+        /* début du tampon de commandes (avant les envois), fin en PROF_MAX - 1 */
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, profq, (uint32_t)slot * PROF_MAX + PROF_MAX - 2);
+        prof_n[slot] = (int)nsteps + 1;
+        for (size_t s = 0; s < nsteps; s++) { prof_tag[slot][s + 1] = (uint8_t)steps[s].tag; prof_aux[slot][s + 1] = steps[s].aux; }
+    }
     {   /* les séquences précédentes (autre emplacement) doivent être terminées côté GPU */
         VkMemoryBarrier prev = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -451,21 +477,8 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         vkCmdResetQueryPool(cb, ctx->tsq, 2 * slot, 2);
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->tsq, 2 * slot);
     }
-    if (prof_on < 0) {
-        prof_on = getenv("AV1GPU_GPROF") && ctx->tsq;
-        if (prof_on) {
-            VkQueryPoolCreateInfo qpci = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = PROF_MAX * VK_SLOTS };
-            if (vkCreateQueryPool(ctx->dev, &qpci, NULL, &profq) != VK_SUCCESS) prof_on = 0;
-        }
-    }
-    const int prof_here = prof_on > 0 && nsteps + 1 < PROF_MAX;
-    if (prof_here) {
-        vkCmdResetQueryPool(cb, profq, (uint32_t)slot * PROF_MAX, (uint32_t)nsteps + 1);
+    if (prof_here)
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, profq, (uint32_t)slot * PROF_MAX);
-        prof_n[slot] = (int)nsteps + 1;
-        for (size_t s = 0; s < nsteps; s++) { prof_tag[slot][s + 1] = (uint8_t)steps[s].tag; prof_aux[slot][s + 1] = steps[s].aux; }
-    }
     VkMemoryBarrier cc = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
@@ -512,6 +525,8 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
     };
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    if (prof_here)
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, profq, (uint32_t)slot * PROF_MAX + PROF_MAX - 1);
     vkEndCommandBuffer(cb);
 
     VkSubmitInfo si = {
