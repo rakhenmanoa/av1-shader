@@ -288,6 +288,7 @@ static void on_frame_q(void *opaque, const Av1P1Frame *fr)
 }
 
 static void on_frame(void *opaque, const Av1P1Frame *fr);
+static QItem *cons_item;   /* élément en cours côté consommateur (coefficients sans copie) */
 static void flush_pending(Ctx *c);
 
 /* images rendues par dav1d, dans l'ordre d'affichage */
@@ -339,7 +340,9 @@ static void *q_consumer(void *arg)
                 g_from_atlas = 0;
             }
         } else {
+            cons_item = it;
             on_frame(c, &it->fr);
+            cons_item = NULL;
         }
         const int end = it->end;
         pthread_mutex_lock(&q_mtx);
@@ -375,6 +378,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
                 c->frames - 1, k[0], k[1], k[2], k[3], k[4], fr->n_ipred, fr->n_jobs);
     }
     const double t_r0 = tnow();
+    if (cons_item) av1_recon_adopt_coefs(c->rec, &cons_item->bufs.p[2], &cons_item->bufs.cap[2]);
     if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
     T_rec += tnow() - t_r0;
     const Av1ReconStats *st = av1_recon_stats(c->rec);
@@ -554,6 +558,7 @@ int main(int argc, char **argv)
     async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
     av1_recon_set_async(c.rec, async_play);
     q_on = async_play;
+    if (q_on && !getenv("AV1GPU_COEF_COPY")) av1p1_set_coef_alloc(av1_recon_coef_alloc, c.rec);
     disp_order = q_on && want_win_any() && !getenv("AV1GPU_DECODE_ORDER");
     av1_recon_set_out8(c.rec, play && want_win_any() && !getenv("AV1GPU_CPU_OUT"), y4m_out != NULL || !play || getenv("AV1GPU_CHECK_OUT8") != NULL);
     CPU0 = cpu_ms();

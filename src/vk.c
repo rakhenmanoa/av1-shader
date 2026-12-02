@@ -193,7 +193,7 @@ int vk_buf_create(VkCtx *ctx, VkBuf *b, VkDeviceSize size)
     static uint64_t next_gen;
     b->size = size;
     b->cap = size;
-    b->gen = ++next_gen;
+    b->gen = __atomic_add_fetch(&next_gen, 1, __ATOMIC_RELAXED);   /* tampons créés aussi par le fil du pont */
     const VkBufferUsageFlags xfer = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (ctx->use_staging) {
         if (alloc_buffer(ctx, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | xfer, 0, &b->buf, &b->mem) ||

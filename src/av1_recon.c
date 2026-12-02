@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 
 #include "av1_recon.h"
 #include "recon_pred_spv.h"
@@ -25,6 +26,7 @@ typedef struct FrameSet {
     VkBuf bops, bext, bpool, bpix, bac, bcoef, bref, bmask, blf, blev, bcdef, bpix2, blr, bpix3, bup, bout8;
     int have_bup, have_bufs;
     VkBuf *bfin;              /* tampon de la trame finale : bpix, ou bpix2 après le CDEF */
+    VkBuf *cbuf;              /* coefficients prêtés par le pont (sans copie), gardés le temps du GPU */
     int o8_w, o8_h;
 } FrameSet;
 
@@ -51,6 +53,12 @@ struct Av1Recon {
     int pst[3];               /* pas, en pixels */
     int poff[3];              /* début de chaque plan dans le tampon de pixels */
     Av1ReconStats st;
+    /* tampons de coefficients écrits directement par le pont (av1p1_set_coef_alloc) */
+#define NCPOOL 32
+    VkBuf cpool[NCPOOL];
+    pthread_mutex_t cpool_mtx;
+    void **adopt_p;
+    size_t *adopt_cap;
 };
 
 typedef struct PC {
@@ -68,6 +76,7 @@ Av1Recon *av1_recon_create(VkCtx *vk)
 {
     Av1Recon *r = calloc(1, sizeof(*r));
     if (r) r->F = r->rd = &r->fs[0];
+    if (r) pthread_mutex_init(&r->cpool_mtx, NULL);
     if (!r) return NULL;
     r->vk = vk;
     if (!vk->has_s16) {
@@ -120,11 +129,55 @@ static void free_bufs(Av1Recon *r)
     r->F = &r->fs[0];
 }
 
+static int cpool_find(Av1Recon *r, const void *p)
+{
+    for (int k = 0; k < NCPOOL; k++) if (r->cpool[k].buf && r->cpool[k].map == p) return k;
+    return -1;
+}
+
+/* Appelé par le fil du pont : le tampon « old » lui appartient (ni en vol, ni dans la file) */
+void *av1_recon_coef_alloc(void *opaque, void *old, size_t old_bytes, size_t new_bytes)
+{
+    Av1Recon *r = opaque;
+    pthread_mutex_lock(&r->cpool_mtx);
+    int k = 0;
+    while (k < NCPOOL && r->cpool[k].buf) k++;
+    void *res = NULL;
+    if (k < NCPOOL && !vk_buf_create(r->vk, &r->cpool[k], new_bytes)) {
+        r->cpool[k].no_down = 1;
+        res = r->cpool[k].map;
+        const int o = old ? cpool_find(r, old) : -1;
+        if (old && old_bytes) memcpy(res, old, old_bytes);
+        if (o >= 0) vk_buf_destroy(r->vk, &r->cpool[o]);
+        else free(old);   /* tampon venu de realloc (avant l'installation du crochet) */
+    } else if (k < NCPOOL) {
+        memset(&r->cpool[k], 0, sizeof r->cpool[k]);
+    }
+    pthread_mutex_unlock(&r->cpool_mtx);
+    if (!res) {   /* plus de place : mémoire ordinaire (la trame sera copiée) */
+        res = malloc(new_bytes);
+        if (res && old && old_bytes) memcpy(res, old, old_bytes);
+        pthread_mutex_lock(&r->cpool_mtx);
+        const int o = old ? cpool_find(r, old) : -1;
+        if (o >= 0) vk_buf_destroy(r->vk, &r->cpool[o]); else free(old);
+        pthread_mutex_unlock(&r->cpool_mtx);
+    }
+    return res;
+}
+
+void av1_recon_adopt_coefs(Av1Recon *r, void **p, size_t *cap4)
+{
+    r->adopt_p = p;
+    r->adopt_cap = cap4;
+}
+
 void av1_recon_destroy(Av1Recon *r)
 {
     if (!r) return;
     vk_finish(r->vk);
     free_bufs(r);
+    for (int k = 0; k < NCPOOL; k++) vk_buf_destroy(r->vk, &r->cpool[k]);
+    pthread_mutex_destroy(&r->cpool_mtx);
     for (int p = 0; p < 3; p++) free(r->map_buf[p]);
     if (r->atlas_ok) vk_buf_destroy(r->vk, &r->atlas);
     vk_pipe_destroy(r->vk, &r->copyup);
@@ -284,6 +337,22 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     vk->slot = myslot;
     vk_wait_slot(vk, myslot);
     r->F = &r->fs[myslot];
+    /* coefficients : si la trame arrive dans un tampon GPU du pont, le garder sans copie ;
+     * le pont reçoit en échange celui de la trame qui occupait cet emplacement (terminée) */
+    VkBuf *cb = &r->F->bcoef;
+    if (r->adopt_p && fr->coefs && *r->adopt_p == (void *)fr->coefs) {
+        pthread_mutex_lock(&r->cpool_mtx);
+        const int k = cpool_find(r, fr->coefs);
+        pthread_mutex_unlock(&r->cpool_mtx);
+        if (k >= 0) {
+            VkBuf *y = r->F->cbuf;
+            r->F->cbuf = cb = &r->cpool[k];
+            *r->adopt_p = y ? y->map : NULL;
+            *r->adopt_cap = y ? (size_t)(y->cap / 4) : 0;
+        }
+    }
+    r->adopt_p = NULL;
+    r->adopt_cap = NULL;
     memset(&r->st, 0, sizeof(r->st));
     const double t0 = now_us();
 
@@ -457,13 +526,13 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         vk_buf_reserve(vk, &r->F->bpool, pool_need * 4) ||
         vk_buf_reserve(vk, &r->F->bpix, total * 2) ||
         vk_buf_reserve(vk, &r->F->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
-        vk_buf_reserve(vk, &r->F->bcoef, ((fr->n_coefs ? fr->n_coefs : 1) * (fr->coef_bytes ? fr->coef_bytes : 4) + 7) & ~(size_t)3)) {
+        (cb == &r->F->bcoef ? vk_buf_reserve(vk, cb, ((fr->n_coefs ? fr->n_coefs : 1) * (fr->coef_bytes ? fr->coef_bytes : 4) + 7) & ~(size_t)3) : 0)) {
         free(level); free(start); free(fill);
         return -1;
     }
     r->F->have_bufs = 1;
     {   /* seul le tampon de la trame finale est relu ; les autres restent en VRAM */
-        VkBuf *down_never[] = { &r->F->bops, &r->F->bext, &r->F->bpool, &r->F->bac, &r->F->bcoef, &r->F->bmask, &r->F->blf, &r->F->blev, &r->F->bcdef, &r->F->blr };
+        VkBuf *down_never[] = { &r->F->bops, &r->F->bext, &r->F->bpool, &r->F->bac, cb, &r->F->bmask, &r->F->blf, &r->F->blev, &r->F->bcdef, &r->F->blr };
         for (size_t k = 0; k < sizeof down_never / sizeof *down_never; k++) down_never[k]->no_down = 1;
         r->F->bpix.no_up = 0; r->F->bpix2.no_up = 1; r->F->bpix3.no_up = 1;
         r->F->bpix.no_down = r->F->bpix2.no_down = r->F->bpix3.no_down = 1;
@@ -523,11 +592,16 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     if (!vk->use_staging) memset(r->F->bpix.map, 0, total * 2);
     r->F->bac.gpu_zero = vk->use_staging;
     if (!vk->use_staging) memset(r->F->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
-    if (fr->n_coefs) memcpy(r->F->bcoef.map, fr->coefs, fr->n_coefs * (fr->coef_bytes ? fr->coef_bytes : 4));
+    if (cb == &r->F->bcoef) {
+        if (fr->n_coefs) memcpy(cb->map, fr->coefs, fr->n_coefs * (fr->coef_bytes ? fr->coef_bytes : 4));
+    } else {   /* déjà en place : seule la taille utile part en VRAM */
+        const size_t need = ((fr->n_coefs ? fr->n_coefs : 1) * (fr->coef_bytes ? fr->coef_bytes : 4) + 7) & ~(size_t)3;
+        cb->size = need < cb->cap ? need : cb->cap;
+    }
 
     const double tq5 = now_us();
     VkBuf *bp[4] = { &r->F->bops, &r->F->bpool, &r->F->bpix, &r->F->bac };
-    VkBuf *br_[3] = { &r->F->bops, &r->F->bcoef, &r->F->bpix };
+    VkBuf *br_[3] = { &r->F->bops, cb, &r->F->bpix };
     vk_pipe_bind(vk, &r->pred, bp);
     vk_pipe_bind(vk, &r->resid, br_);
     VkBuf *bm[4] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bext };

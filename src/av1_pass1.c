@@ -150,6 +150,21 @@ static void *grow(void *p, size_t *cap, size_t need, size_t elem)
     return p;
 }
 
+static Av1P1Realloc coef_re;
+static void *coef_op;
+void av1p1_set_coef_alloc(Av1P1Realloc fn, void *opaque) { coef_re = fn; coef_op = opaque; }
+static void *grow_coefs(void *p, size_t *cap, size_t need)
+{
+    if (!coef_re) return grow(p, cap, need, 4);
+    if (need <= *cap) return p;
+    size_t n = *cap ? *cap : 1024;
+    while (n < need) n *= 2;
+    p = coef_re(coef_op, p, *cap * 4, n * 4);
+    if (!p) abort();
+    *cap = n;
+    return p;
+}
+
 /* ---- enregistreur (parcours) -------------------------------------------- */
 
 static inline int rd_px_(const void *p, ptrdiff_t idx, int hbd)
@@ -1113,7 +1128,7 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
         const int cnt = imin(av1p1_tx_w(r->tx), 32) * imin(av1p1_tx_h(r->tx), 32);
         if (compact) {
             /* jusqu'au dernier coefficient non nul (ordre de stockage) */
-            br->coefs = grow(br->coefs, &br->coefs_cap, (ncf + cnt) * esz / 4 + 1, 4);
+            br->coefs = grow_coefs(br->coefs, &br->coefs_cap, (ncf + cnt) * esz / 4 + 1);
             /* borne déduite de eob : position de stockage maximale parmi les indices
              * de parcours 0..eob (dav1d n'écrit que là) ; pas de relecture des zéros */
             const int last = r->eob >= 0 ? coef_bound(r->tx, r->txtp, r->eob) : 0;
@@ -1135,7 +1150,7 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
             ncf += last;
             continue;
         }
-        br->coefs = grow(br->coefs, &br->coefs_cap, ncf + cnt, 4);
+        br->coefs = grow_coefs(br->coefs, &br->coefs_cap, ncf + cnt);
         int32_t *dst = br->coefs + ncf;
         if (hbd) memcpy(dst, r->cf, (size_t)cnt * 4);
         else { const int16_t *s = r->cf; for (int k = 0; k < cnt; k++) dst[k] = s[k]; }

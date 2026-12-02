@@ -174,6 +174,11 @@ const double *av1p1_timers(void);
  * le pont réutilisera les tampons reçus pour la trame suivante. */
 typedef struct Av1P1Bufs { void *p[7]; size_t cap[7]; } Av1P1Bufs;
 void av1p1_swap_buffers(Av1P1Bufs *b);
+/* Allocateur des coefficients (tampon p[2] de Av1P1Bufs, capacité en mots de 4 octets) :
+ * permet au pont d'écrire directement dans de la mémoire visible par le GPU.
+ * fn doit recopier les old_bytes premiers octets. NULL : realloc. */
+typedef void *(*Av1P1Realloc)(void *opaque, void *old, size_t old_bytes, size_t new_bytes);
+void av1p1_set_coef_alloc(Av1P1Realloc fn, void *opaque);
 int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags);
 
 /* Dimensions d'une taille de transformée, en pixels */
