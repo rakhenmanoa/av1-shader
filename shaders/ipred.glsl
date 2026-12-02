@@ -27,6 +27,9 @@
 int E[257];      // bords d'entrée
 int OUTB[129];   // bords filtrés / suréchantillonnés (z1, z2, z3)
 int ipred_bdmax;
+// Répartition des lignes entre invocations (mode « une opération par workgroup ») :
+// l'invocation traite les lignes IP_R0, IP_R0 + IP_RS... (0 et 1 : bloc entier)
+int IP_R0 = 0, IP_RS = 1;
 
 // Numéros des modes tels que dav1d les passe à ses fonctions de prédiction
 // (enum IntraPredMode, après prepare_intra_edges) :
@@ -51,7 +54,7 @@ int clip_px(int v) { return clamp(v, 0, ipred_bdmax); }
 
 void splat_dc(int w, int h, int dc)
 {
-    for (int y = 0; y < h; y++)
+    for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x++)
             IPRED_PUT(x, y, dc);
 }
@@ -95,14 +98,14 @@ int dc_128() { return (ipred_bdmax + 1) >> 1; }
 
 void ipred_v(int w, int h)
 {
-    for (int y = 0; y < h; y++)
+    for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x++)
             IPRED_PUT(x, y, E[TL + 1 + x]);
 }
 
 void ipred_h(int w, int h)
 {
-    for (int y = 0; y < h; y++)
+    for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x++)
             IPRED_PUT(x, y, E[TL - (1 + y)]);
 }
@@ -110,7 +113,7 @@ void ipred_h(int w, int h)
 void ipred_paeth(int w, int h)
 {
     int topleft = E[TL];
-    for (int y = 0; y < h; y++) {
+    for (int y = IP_R0; y < h; y += IP_RS) {
         int left = E[TL - (y + 1)];
         for (int x = 0; x < w; x++) {
             int top = E[TL + 1 + x];
@@ -127,7 +130,7 @@ void ipred_paeth(int w, int h)
 void ipred_smooth(int w, int h)
 {
     int right = E[TL + w], bottom = E[TL - h];
-    for (int y = 0; y < h; y++)
+    for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x++) {
             int wv = SM_WEIGHTS[h + y], wh = SM_WEIGHTS[w + x];
             int pred = wv * E[TL + 1 + x] + (256 - wv) * bottom +
@@ -139,7 +142,7 @@ void ipred_smooth(int w, int h)
 void ipred_smooth_v(int w, int h)
 {
     int bottom = E[TL - h];
-    for (int y = 0; y < h; y++)
+    for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x++) {
             int wv = SM_WEIGHTS[h + y];
             IPRED_PUT(x, y, (wv * E[TL + 1 + x] + (256 - wv) * bottom + 128) >> 8);
@@ -149,7 +152,7 @@ void ipred_smooth_v(int w, int h)
 void ipred_smooth_h(int w, int h)
 {
     int right = E[TL + w];
-    for (int y = 0; y < h; y++)
+    for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x++) {
             int wh = SM_WEIGHTS[w + x];
             IPRED_PUT(x, y, (wh * E[TL - (y + 1)] + (256 - wh) * right + 128) >> 8);
@@ -256,8 +259,8 @@ void ipred_z1(int w, int h, int angle)
         }
     }
     int base_inc = ups ? 2 : 1;
-    int xpos = dx;
-    for (int y = 0; y < h; y++, xpos += dx) {
+    for (int y = IP_R0; y < h; y += IP_RS) {
+        int xpos = dx * (y + 1);
         int frac = xpos & 0x3E;
         int base = xpos >> 6;
         for (int x = 0; x < w; x++, base += base_inc) {
@@ -309,8 +312,8 @@ void ipred_z2(int w, int h, int angle, int max_width, int max_height)
 
     int base_inc_x = ups_above ? 2 : 1;
     int L = T2 - (ups_left ? 2 : 1);  // left[k] de dav1d = OUTB[L + k]
-    int xpos = ((ups_above ? 2 : 1) << 6) - dx;
-    for (int y = 0; y < h; y++, xpos -= dx) {
+    for (int y = IP_R0; y < h; y += IP_RS) {
+        int xpos = ((ups_above ? 2 : 1) << 6) - dx * (y + 1);
         int base_x = xpos >> 6;
         int frac_x = xpos & 0x3E;
         int ypos = (y << (6 + (ups_left ? 1 : 0))) - dy;
@@ -358,8 +361,8 @@ void ipred_z3(int w, int h, int angle)
         }
     }
     int base_inc = ups ? 2 : 1;
-    int ypos = dy;
-    for (int x = 0; x < w; x++, ypos += dy) {
+    for (int x = IP_R0; x < w; x += IP_RS) {
+        int ypos = dy * (x + 1);
         int frac = ypos & 0x3E;
         int base = ypos >> 6;
         for (int y = 0; y < h; y++, base += base_inc) {
@@ -381,6 +384,7 @@ void ipred_z3(int w, int h, int angle)
 void ipred_filter(int w, int h, int filt_idx)
 {
     filt_idx &= 511;
+    if (IP_R0 != 0) return;   // blocs 4x2 en chaîne : une seule invocation
     for (int y = 0; y < h; y += 2) {
         for (int x = 0; x < w; x += 4) {
             int p0, p1, p2, p3, p4, p5, p6;
@@ -441,7 +445,7 @@ void cfl_pred(int mode, int w, int h, int alpha)
     else if (mode == IP_LEFT_DC) dc = int(dc_gen_left(h));
     else if (mode == IP_TOP_DC)  dc = int(dc_gen_top(w));
     else                         dc = dc_128();
-    for (int y = 0; y < h; y++)
+    for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x++) {
             int diff = alpha * AC_GET(y * w + x);
             int m = (abs(diff) + 32) >> 6;
@@ -478,10 +482,9 @@ void cfl_ac(int w_pad, int h_pad, int cw, int ch, int ss_hor, int ss_ver)
 
 void pal_pred(int w, int h)
 {
-    int k = 0;
-    for (int y = 0; y < h; y++)
+    for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x += 2) {
-            int i = PAL_IDX_BYTE(k++);
+            int i = PAL_IDX_BYTE(y * (w >> 1) + (x >> 1));
             IPRED_PUT(x, y, PAL_COLOR(i & 7));
             IPRED_PUT(x + 1, y, PAL_COLOR(i >> 4));
         }

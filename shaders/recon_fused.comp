@@ -11,15 +11,19 @@
  *   [prédictions : 64 opérations par workgroup][MC][résidus][composées]
  * chacun exécute le main() de sa classe, inchangé (fichiers *_body.glsl).
  * Le choix de la classe est uniforme dans un workgroup (barrières de l'itx).
+ * Prédictions : une opération par workgroup (lignes réparties) ; si le CPU a
+ * associé un résidu à la prédiction (opv[o + 15] >= 0, même bloc), le même
+ * workgroup l'ajoute aussitôt : la paire ne coûte qu'un niveau.
  */
 #define FUSED 1
+#define PRED_PAR 1
 #define RECON 1
 #define OPSTRIDE 16
 layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
-layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
+layout(std430, set = 0, binding = 2) coherent buffer Pix { uint16_t pix[]; };   // prédiction puis résidu dans le même workgroup
 layout(std430, set = 0, binding = 3) readonly buffer Pool { int pool[]; };
 layout(std430, set = 0, binding = 4) buffer MaskBuf { int maskbuf[]; };
 layout(std430, set = 0, binding = 5) readonly buffer Ext { int extv[]; };
@@ -126,8 +130,17 @@ void main()
     if (wg < fpc.pred_wg) {
         pc_pred = PredPC(fpc.bitdepth_max, fpc.pred_base, fpc.pred_count, 0,
                          fpc.poff0, fpc.poff1, fpc.poff2, fpc.pst0, fpc.pst1, fpc.pst2);
-        fz_gid = wg * 64u + gl_LocalInvocationID.x;
+        fz_wg = wg;
         pred_main();
+        const int rpos = opv[int(fpc.pred_base + wg) * 16 + 15];
+        if (rpos >= 0) {
+            memoryBarrierBuffer();
+            barrier();
+            pc_itx = ItxPC(fpc.bitdepth_max, uint(rpos), fpc.poff0, fpc.poff1, fpc.poff2,
+                           fpc.pst0, fpc.pst1, fpc.pst2, fpc.coef16, fpc.compact);
+            fz_wg = 0u;
+            itx_main();
+        }
         return;
     }
     wg -= fpc.pred_wg;

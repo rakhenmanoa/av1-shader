@@ -138,7 +138,14 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
 
 void main()
 {
+#ifdef PRED_PAR
+    // une opération par workgroup, lignes réparties entre les invocations
+    uint gi = WG_X;
+    IP_R0 = int(gl_LocalInvocationID.x);
+    IP_RS = 64;
+#else
     uint gi = GID_X;
+#endif
     if (gi >= pc.count) return;
     int o = int(pc.base + gi) * 16;
     int kind = opv[o], plane = opv[o + 1];
@@ -161,6 +168,7 @@ void main()
         g_ac = aux0;
         cfl_pred(mode, w, h, angle);
     } else if (kind == 2) {
+        if (IP_R0 != 0) return;   // moyenne sur tout le bloc : une seule invocation
         g_ac = aux0;
         g_ystride = pc.pst0;
         g_ysrc = pc.poff0 + angle * pc.pst0 + mode;   // luma : (x, y) en pixels

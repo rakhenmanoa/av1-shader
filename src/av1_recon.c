@@ -325,7 +325,7 @@ static void map_set(Map *m, int x0, int y0, int x1, int y1, int v)
 
 /* classe d'exécution : 0 prédictions (une invocation), 1 compensation,
  * 2 résidus, 3 prédiction composée */
-#define NCLS 4
+#define NCLS 5   /* prédictions, MC, résidus, composées, résidus joints à leur prédiction */
 static int op_class(int kind)
 {
     return kind == AV1_OP_RESID ? 2 : kind == AV1_OP_MC ? 1 : kind == AV1_OP_COMP ? 3 : 0;
@@ -392,9 +392,34 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     }
     const double tq0 = now_us();
     int32_t *level = malloc((size_t)(n + 1) * 4);
+    uint8_t *cls = malloc((size_t)n + 1);
+    int32_t *partner = malloc((size_t)(n + 1) * 4);   /* prédiction <-> résidu joint */
+    int last_on[3] = { -1, -1, -1 };                 /* dernière opération de chaque plan */
+    r->fuse = !getenv("AV1GPU_NOFUSE");
+    const int join = r->fuse && !getenv("AV1GPU_NOJOIN");
     int maxl = 0;
     for (int i = 0; i < n; i++) {
         const Av1Op *o = &ops[i];
+        cls[i] = (uint8_t)op_class(o->kind);
+        partner[i] = -1;
+        if (join && o->kind == AV1_OP_RESID && last_on[o->plane] >= 0) {
+            /* résidu du bloc que la dernière opération de ce plan (une prédiction) vient
+             * d'écrire : même workgroup, même niveau */
+            const int qi = last_on[o->plane];
+            const Av1Op *q = &ops[qi];
+            if ((q->kind == AV1_OP_INTRA || q->kind == AV1_OP_CFL_PRED || q->kind == AV1_OP_PAL) &&
+                cls[qi] == 0 && partner[qi] < 0 &&
+                q->x == o->x && q->y == o->y && q->w == o->w && q->h == o->h) {
+                level[i] = level[qi];
+                cls[i] = 4;
+                partner[i] = qi;
+                partner[qi] = i;
+                last_on[o->plane] = i;
+                continue;
+            }
+        }
+        if (o->kind == AV1_OP_CFL_AC) last_on[0] = i;   /* lit la luma */
+        last_on[o->plane] = i;
         Map *m = &maps[o->plane];
         int rd = 0;
         switch (o->kind) {
@@ -429,11 +454,26 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             map_set(m, o->x, o->y, o->x + o->w, o->y + o->h, level[i]);
     }
 
+    if (getenv("AV1GPU_LVLSTAT")) {   /* composition des niveaux étroits (< 16 opérations) */
+        static long kc[7], px[7], nlev, nfr;
+        int *cnt = calloc((size_t)maxl + 1, sizeof(int));
+        for (int i = 0; i < n; i++) cnt[level[i]]++;
+        for (int l = 1; l <= maxl; l++) nlev += cnt[l] && cnt[l] < 16;
+        for (int i = 0; i < n; i++)
+            if (cnt[level[i]] < 16 && ops[i].kind >= 0 && ops[i].kind < 7) { kc[ops[i].kind]++; px[ops[i].kind] += ops[i].w * ops[i].h; }
+        free(cnt);
+        if (++nfr % 5 == 0) {
+            static const char *nm[7] = { "intra", "cfl", "cfl_ac", "palette", "résidu", "mc", "comp" };
+            fprintf(stderr, "niveaux < 16 ops : %.1f/trame ; ops/trame :", (double)nlev / nfr);
+            for (int k = 0; k < 7; k++) if (kc[k]) fprintf(stderr, " %s %.1f (%.0f px)", nm[k], (double)kc[k] / nfr, (double)px[k] / kc[k]);
+            fprintf(stderr, "\n");
+        }
+    }
     const double tq1 = now_us();
     /* tri par (niveau, prédiction avant résidu) */
     const int nkeys = NCLS * (maxl + 1);
     uint32_t *start = calloc((size_t)nkeys + 1, 4);
-    for (int i = 0; i < n; i++) start[NCLS * level[i] + op_class(ops[i].kind) + 1]++;
+    for (int i = 0; i < n; i++) start[NCLS * level[i] + cls[i] + 1]++;
     for (int k = 0; k < nkeys; k++) start[k + 1] += start[k];
     uint32_t *fill = malloc((size_t)(nkeys + 1) * 4);
     memcpy(fill, start, (size_t)(nkeys + 1) * 4);
@@ -461,7 +501,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         r->atlas_ok = 0;
         memset(r->slot, 0, sizeof(r->slot));
         if (vk_buf_create(vk, &r->atlas, (VkDeviceSize)NSLOT * refsz * 2)) {
-            free(level); free(start); free(fill);
+            free(level); free(cls); free(partner); free(start); free(fill);
             return -1;
         }
         r->atlas.persist = 1;
@@ -531,7 +571,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         vk_buf_reserve(vk, &r->F->bpix, total * 2) ||
         vk_buf_reserve(vk, &r->F->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
         (cb == &r->F->bcoef ? vk_buf_reserve(vk, cb, ((fr->n_coefs ? fr->n_coefs : 1) * (fr->coef_bytes ? fr->coef_bytes : 4) + 7) & ~(size_t)3) : 0)) {
-        free(level); free(start); free(fill);
+        free(level); free(cls); free(partner); free(start); free(fill);
         return -1;
     }
     r->F->have_bufs = 1;
@@ -548,9 +588,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     int32_t *sorted = r->F->bops.map, *ext = r->F->bext.map;
     for (int i = 0; i < n; i++) {
         const Av1Op *s = &ops[i];
-        const uint32_t pos = fill[NCLS * level[i] + op_class(s->kind)]++;
+        const uint32_t pos = fill[NCLS * level[i] + cls[i]]++;
         int32_t *d = sorted + (size_t)pos * 16;
         memcpy(d, s, 64);
+        if (r->fuse && cls[i] == 0) d[15] = -1;   /* résidu joint : aucun pour l'instant */
+        if (cls[i] == 4) sorted[(size_t)partner[partner[i]] * 16 + 15] = (int32_t)pos;
+        if (cls[i] == 0) partner[i] = (int32_t)pos;   /* devient la position triée de la prédiction */
         if (s->kind == AV1_OP_MC) {
             Av1Op *dd = (Av1Op *)d;   /* champs < 64 octets seulement */
             dd->tile_w4 = (int32_t)refoff[s->tile_w4][s->plane];
@@ -566,7 +609,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     const double tq4 = now_us();
     if (n_up) {
         if (vk_buf_reserve(vk, &r->F->bup, ((VkDeviceSize)n_up * refsz * 2 + 3) & ~(VkDeviceSize)3)) {
-            free(level); free(start); free(fill);
+            free(level); free(cls); free(partner); free(start); free(fill);
             return -1;
         }
         r->F->have_bup = 1;
@@ -575,7 +618,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         const int bps = fr->seq->hbd ? 2 : 1;
         for (int u = 0; u < n_up; u++) {
             const int i = up_ref[u];
-            if (fr->refs[i].w != fw || fr->refs[i].h != fh) { free(level); free(start); free(fill); return -1; }
+            if (fr->refs[i].w != fw || fr->refs[i].h != fh) { free(level); free(cls); free(partner); free(start); free(fill); return -1; }
             for (int p = 0; p < r->nplanes; p++) {
                 const int cw = (int)tpcw[p];
                 const int ch = p ? (fh + ssv) >> ssv : fh;
@@ -632,7 +675,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     const int o8w = fr->width & ~1, o8h = fr->height & ~1;
     const size_t o8words = ((size_t)o8w * o8h * 3 / 2 + 3) / 4;
     if (r->want_out8) {
-        if (vk_buf_reserve(vk, &r->F->bout8, o8words * 4)) { free(level); free(start); free(fill); return -1; }
+        if (vk_buf_reserve(vk, &r->F->bout8, o8words * 4)) { free(level); free(cls); free(partner); free(start); free(fill); return -1; }
         r->F->bout8.no_up = 1;
         r->F->bout8.no_down = 0;
         VkBuf *bo[2] = { r->F->bfin, &r->F->bout8 };
@@ -655,7 +698,6 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     vk_pipe_bind(vk, &r->lf, bl);
     VkBuf *bc[6] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
     vk_pipe_bind(vk, &r->comp, bc);
-    r->fuse = !getenv("AV1GPU_NOFUSE");
     if (r->fuse) {
         VkBuf *bf[8] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb };
         vk_pipe_bind(vk, &r->fused, bf);
@@ -675,12 +717,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     for (int l = 1; l <= maxl; l++) {
         const uint32_t np = start[NCLS * l + 1] - start[NCLS * l];
         uint32_t tot = np;
-        for (int cls = 1; cls < NCLS; cls++) tot += start[NCLS * l + cls + 1] - start[NCLS * l + cls];
+        for (int c = 1; c < 4; c++) tot += start[NCLS * l + c + 1] - start[NCLS * l + c];
         if (tot > (uint32_t)r->st.max_width) r->st.max_width = (int)tot;
         if (ns + 8 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
         const size_t lvl_first = ns;     /* les opérations d'un même niveau sont indépendantes */
         if (r->fuse) {   /* un seul dispatch : [prédictions][MC][résidus][composées] */
-            const uint32_t pwg = (np + 63) / 64;
+            const uint32_t pwg = np;   /* une prédiction par workgroup */
             const uint32_t nmc = start[NCLS * l + 2] - start[NCLS * l + 1];
             const uint32_t nres = start[NCLS * l + 3] - start[NCLS * l + 2];
             const uint32_t ncp = start[NCLS * l + 4] - start[NCLS * l + 3];
@@ -704,7 +746,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             steps[ns] = (VkStep){ &r->pred, NULL, (np + 63) / 64, 1, 1 };
             ns++;
         }
-        for (int cls = 1; cls < NCLS; cls++) {
+        for (int cls = 1; cls < 4; cls++) {
             const uint32_t cnt_all = start[NCLS * l + cls + 1] - start[NCLS * l + cls];
             const uint32_t first = start[NCLS * l + cls];
             VkPipe *pp = cls == 1 ? &r->mc : cls == 2 ? &r->resid : &r->comp;
@@ -800,6 +842,6 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     r->slot[cur_slot].key = fr->cur_key;
     r->slot[cur_slot].valid = 1;
     r->slot[cur_slot].stamp = ++r->clock;
-    free(steps); free(pcs); free(level); free(start); free(fill);
+    free(steps); free(pcs); free(level); free(cls); free(partner); free(start); free(fill);
     return 0;
 }
