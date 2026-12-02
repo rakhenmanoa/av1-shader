@@ -1,3 +1,4 @@
+#include <stddef.h>
 /* av1gpu — reconstruction d'une trame sur le GPU (planification par vagues) */
 #include <stdint.h>
 #include <stdio.h>
@@ -21,7 +22,7 @@
 
 /* tampons propres à une trame ; deux jeux pour avoir deux trames en vol sur le GPU */
 typedef struct FrameSet {
-    VkBuf bops, bpool, bpix, bac, bcoef, bref, bmask, blf, blev, bcdef, bpix2, blr, bpix3, bup, bout8;
+    VkBuf bops, bext, bpool, bpix, bac, bcoef, bref, bmask, blf, blev, bcdef, bpix2, blr, bpix3, bup, bout8;
     int have_bup, have_bufs;
     VkBuf *bfin;              /* tampon de la trame finale : bpix, ou bpix2 après le CDEF */
     int o8_w, o8_h;
@@ -73,8 +74,8 @@ Av1Recon *av1_recon_create(VkCtx *vk)
     }
     if (vk_pipe_create(vk, &r->pred, recon_pred_spv, sizeof(recon_pred_spv), 4, 48) ||
         vk_pipe_create(vk, &r->resid, recon_resid_spv, sizeof(recon_resid_spv), 3, 48) ||
-        vk_pipe_create(vk, &r->mc, recon_mc_spv, sizeof(recon_mc_spv), 3, 48) ||
-        vk_pipe_create(vk, &r->comp, recon_comp_spv, sizeof(recon_comp_spv), 5, 48) ||
+        vk_pipe_create(vk, &r->mc, recon_mc_spv, sizeof(recon_mc_spv), 4, 48) ||
+        vk_pipe_create(vk, &r->comp, recon_comp_spv, sizeof(recon_comp_spv), 6, 48) ||
         vk_pipe_create(vk, &r->lf, recon_lf_spv, sizeof(recon_lf_spv), 3, 48) ||
         vk_pipe_create(vk, &r->cdef, recon_cdef_spv, sizeof(recon_cdef_spv), 3, 48) ||
         vk_pipe_create(vk, &r->copy, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
@@ -404,7 +405,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         vk_buf_reserve(vk, &r->F->bpix2, fr->n_cdef ? total * 2 : 4) ||
         vk_buf_reserve(vk, &r->F->blr, (size_t)(fr->n_lr ? fr->n_lr : 1) * 64) ||
         vk_buf_reserve(vk, &r->F->bpix3, fr->n_lr ? total * 2 : 4) ||
-        vk_buf_reserve(vk, &r->F->bops, (size_t)(n ? n : 1) * sizeof(Av1Op)) ||
+        vk_buf_reserve(vk, &r->F->bops, (size_t)(n ? n : 1) * 64) ||
+        vk_buf_reserve(vk, &r->F->bext, (size_t)(n ? n : 1) * 64) ||
         vk_buf_reserve(vk, &r->F->bpool, pool_need * 4) ||
         vk_buf_reserve(vk, &r->F->bpix, total * 2) ||
         vk_buf_reserve(vk, &r->F->bac, (fr->n_ac ? fr->n_ac : 1) * 4) ||
@@ -414,22 +416,31 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     }
     r->F->have_bufs = 1;
     {   /* seul le tampon de la trame finale est relu ; les autres restent en VRAM */
-        VkBuf *down_never[] = { &r->F->bops, &r->F->bpool, &r->F->bac, &r->F->bcoef, &r->F->bmask, &r->F->blf, &r->F->blev, &r->F->bcdef, &r->F->blr };
+        VkBuf *down_never[] = { &r->F->bops, &r->F->bext, &r->F->bpool, &r->F->bac, &r->F->bcoef, &r->F->bmask, &r->F->blf, &r->F->blev, &r->F->bcdef, &r->F->blr };
         for (size_t k = 0; k < sizeof down_never / sizeof *down_never; k++) down_never[k]->no_down = 1;
         r->F->bpix.no_up = 0; r->F->bpix2.no_up = 1; r->F->bpix3.no_up = 1;
         r->F->bpix.no_down = r->F->bpix2.no_down = r->F->bpix3.no_down = 1;
     }
     const double tq3 = now_us();
-    Av1Op *sorted = r->F->bops.map;
+    /* opérations GPU : 16 entiers (champs jusqu'à aux) ; e[] dans le tampon annexe,
+     * au même indice, seulement pour COMP et le warp */
+    _Static_assert(offsetof(Av1Op, e) == 64, "Av1Op : e[] doit commencer à l'octet 64");
+    int32_t *sorted = r->F->bops.map, *ext = r->F->bext.map;
     for (int i = 0; i < n; i++) {
-        Av1Op *d = &sorted[fill[NCLS * level[i] + op_class(ops[i].kind)]++];
-        *d = ops[i];
-        if (d->kind == AV1_OP_MC) {
-            d->tile_w4 = (int32_t)refoff[ops[i].tile_w4][d->plane];
-            d->tile_h4 = refw[ops[i].tile_w4][d->plane];
-        } else if (d->kind == AV1_OP_COMP) {
-            d->e[0] = (int32_t)refoff[ops[i].e[0]][d->plane];
-            d->e[8] = (int32_t)refoff[ops[i].e[8]][d->plane];
+        const Av1Op *s = &ops[i];
+        const uint32_t pos = fill[NCLS * level[i] + op_class(s->kind)]++;
+        int32_t *d = sorted + (size_t)pos * 16;
+        memcpy(d, s, 64);
+        if (s->kind == AV1_OP_MC) {
+            Av1Op *dd = (Av1Op *)d;   /* champs < 64 octets seulement */
+            dd->tile_w4 = (int32_t)refoff[s->tile_w4][s->plane];
+            dd->tile_h4 = refw[s->tile_w4][s->plane];
+            if (s->mode == 10) memcpy(ext + (size_t)pos * 16, s->e, 16);
+        } else if (s->kind == AV1_OP_COMP) {
+            int32_t *x = ext + (size_t)pos * 16;
+            memcpy(x, s->e, 64);
+            x[0] = (int32_t)refoff[s->e[0]][s->plane];
+            x[8] = (int32_t)refoff[s->e[8]][s->plane];
         }
     }
     const double tq4 = now_us();
@@ -472,7 +483,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     VkBuf *br_[3] = { &r->F->bops, &r->F->bcoef, &r->F->bpix };
     vk_pipe_bind(vk, &r->pred, bp);
     vk_pipe_bind(vk, &r->resid, br_);
-    VkBuf *bm[3] = { &r->F->bops, &r->atlas, &r->F->bpix };
+    VkBuf *bm[4] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bext };
     vk_pipe_bind(vk, &r->mc, bm);
     /* déblocage : arêtes verticales d'abord, puis horizontales */
     uint32_t nlf0 = 0;
@@ -517,7 +528,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     vk_pipe_bind(vk, &r->refcopy, brc);
     VkBuf *bl[3] = { &r->F->blf, &r->F->blev, &r->F->bpix };
     vk_pipe_bind(vk, &r->lf, bl);
-    VkBuf *bc[5] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask };
+    VkBuf *bc[6] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
     vk_pipe_bind(vk, &r->comp, bc);
 
     /* étapes : une ou deux par niveau */

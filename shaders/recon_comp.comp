@@ -17,6 +17,7 @@ layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[];
 layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Pool { int pool[]; };
 layout(std430, set = 0, binding = 4) buffer MaskBuf { int maskbuf[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Ext { int extv[]; };   // e[] des opérations
 
 layout(push_constant) uniform PC {
     int bitdepth_max;
@@ -58,9 +59,9 @@ int hfilt(int x, int y, int fb, int sh)
 // valeur « prep » au pixel (x, y) de la source e[0..7] de l'opération en o
 int prep_px(int o, int k, int x, int y, int ib, int bias)
 {
-    int e = o + 16 + k * 8;
-    g_ro = opv[e]; g_cw = opv[e + 1]; g_ch = opv[e + 2]; g_sx = opv[e + 3]; g_sy = opv[e + 4];
-    int mx = opv[e + 5], my = opv[e + 6], f2d = opv[e + 7];
+    int e = (o / 16) * 16 + k * 8;   // e[] de l'opération o (même indice dans Ext)
+    g_ro = extv[e]; g_cw = extv[e + 1]; g_ch = extv[e + 2]; g_sx = extv[e + 3]; g_sy = extv[e + 4];
+    int mx = extv[e + 5], my = extv[e + 6], f2d = extv[e + 7];
     if (f2d == 9) {
         if (mx != 0) {
             if (my != 0) {
@@ -94,7 +95,7 @@ int prep_px(int o, int k, int x, int y, int ib, int bias)
 
 void main()
 {
-    int o = int(pc.base + gl_WorkGroupID.x) * 32;
+    int o = int(pc.base + gl_WorkGroupID.x) * 16;
     int plane = opv[o + 1];
     int x0 = opv[o + 2], y0 = opv[o + 3], w = opv[o + 4], h = opv[o + 5];
     int mode = opv[o + 6], angle = opv[o + 7], mbase = opv[o + 8];

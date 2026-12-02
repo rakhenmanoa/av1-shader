@@ -1,5 +1,10 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
+#ifdef RECON
+#define OPSTRIDE 16
+#else
+#define OPSTRIDE 32
+#endif
 #extension GL_GOOGLE_include_directive : require
 /*
  * av1gpu — transformées inverses AV1 (toutes tailles 4x4..64x64, 16 types + WHT)
@@ -38,7 +43,7 @@ struct TxBlock {
 };
 TxBlock load_block()
 {
-    int o = int(pc.block_base + gl_WorkGroupID.x) * 32;
+    int o = int(pc.block_base + gl_WorkGroupID.x) * OPSTRIDE;
     int plane = opv[o + 1];
     int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
     int po = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;

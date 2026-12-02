@@ -18,6 +18,7 @@ layout(local_size_x = 64) in;
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
 layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Ext { int extv[]; };   // e[] des opérations (warp)
 
 layout(push_constant) uniform PC {
     int bitdepth_max;
@@ -58,7 +59,7 @@ int hfilt(int x, int y, int fb, int sh)
 
 void main()
 {
-    int o = int(pc.base + gl_WorkGroupID.x) * 32;
+    int o = int(pc.base + gl_WorkGroupID.x) * 16;
     int plane = opv[o + 1];
     int x0 = opv[o + 2], y0 = opv[o + 3], w = opv[o + 4], h = opv[o + 5];
     int f2d = opv[o + 6], mx = opv[o + 7], my = opv[o + 8];
@@ -76,7 +77,8 @@ void main()
     if (f2d == 10) {
         // warp 8x8 (warp_affine_8x8_c) : abcd dans e[0..3] ; la ligne
         // intermédiaire r (0..14) lit la ligne source r - 3
-        int al = opv[o + 16], be = opv[o + 17], ga = opv[o + 18], de = opv[o + 19];
+        int xo = int(pc.base + gl_WorkGroupID.x) * 16;
+        int al = extv[xo], be = extv[xo + 1], ga = extv[xo + 2], de = extv[xo + 3];
         for (int i = int(gl_LocalInvocationID.x); i < 64; i += 64) {
             int x = i & 7, y = i >> 3;
             int tmy = my + y * de + x * ga;

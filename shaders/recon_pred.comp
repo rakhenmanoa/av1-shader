@@ -135,7 +135,7 @@ void main()
 {
     uint gi = gl_GlobalInvocationID.x;
     if (gi >= pc.count) return;
-    int o = int(pc.base + gi) * 32;
+    int o = int(pc.base + gi) * 16;
     int kind = opv[o], plane = opv[o + 1];
     int x = opv[o + 2], y = opv[o + 3], w = opv[o + 4], h = opv[o + 5];
     int mode = opv[o + 6], angle = opv[o + 7], a = opv[o + 8], b = opv[o + 9];
