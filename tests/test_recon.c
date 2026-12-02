@@ -51,18 +51,20 @@ typedef struct Ctx {
     int verbose;
 } Ctx;
 
-static void present(Ctx *c, int lay_, int hb_, int fw, int fh)
+static int disp_order;     /* fenêtre : ordre d'affichage de dav1d, images prises dans l'atlas */
+static int g_from_atlas;
+static void present_ex(Ctx *c, int lay_, int hb_, int fw, int fh, int do_win, int do_y4m)
 {
     const double t_d0 = tnow();
 #ifdef AV1GPU_SDL
-    if (want_win && !win_quit) {
+    if (do_win && want_win && !win_quit) {
         const int lay = lay_, hb = hb_;
         const int sh = lay != DAV1D_PIXEL_LAYOUT_I444, sv = lay == DAV1D_PIXEL_LAYOUT_I420;
         const int W = fw & ~1, H = fh & ~1, cw = W / 2, ch = H / 2;
         if (!win) {
             if (SDL_Init(SDL_INIT_VIDEO) || !(win = SDL_CreateWindow("av1gpu", SDL_WINDOWPOS_CENTERED,
                     SDL_WINDOWPOS_CENTERED, W > 1280 ? W / 2 : W, W > 1280 ? H / 2 : H, SDL_WINDOW_RESIZABLE)) ||
-                !(ren = SDL_CreateRenderer(win, -1, 0)) ||
+                !(ren = SDL_CreateRenderer(win, -1, fast || getenv("AV1GPU_NOVSYNC") ? 0 : SDL_RENDERER_PRESENTVSYNC)) ||
                 !(tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, W, H))) {
                 fprintf(stderr, "SDL : %s\n", SDL_GetError());
                 want_win = 0;
@@ -72,7 +74,7 @@ static void present(Ctx *c, int lay_, int hb_, int fw, int fh)
             win_t0 = SDL_GetTicks();
         }
         int w8, h8;
-        const uint8_t *o8 = av1_recon_out8(c->rec, &w8, &h8);
+        const uint8_t *o8 = g_from_atlas ? av1_recon_present_buf(c->rec, &w8, &h8) : av1_recon_out8(c->rec, &w8, &h8);
         static int chk = -1;
         if (chk < 0) chk = getenv("AV1GPU_CHECK_OUT8") != NULL;
         if (o8 && w8 == W && h8 == H && !chk) {     /* déjà converti par le GPU */
@@ -131,7 +133,7 @@ static void present(Ctx *c, int lay_, int hb_, int fw, int fh)
 nowin:;
 #endif
     T_disp += tnow() - t_d0;
-    if (y4m_out && (y4m_max < 0 || y4m_n < y4m_max)) {
+    if (do_y4m && y4m_out && (y4m_max < 0 || y4m_n < y4m_max)) {
         const int lay = lay_, hb = hb_;
         const int sh = lay != DAV1D_PIXEL_LAYOUT_I444, sv = lay == DAV1D_PIXEL_LAYOUT_I420;
         const int npl = lay == DAV1D_PIXEL_LAYOUT_I400 ? 1 : 3;
@@ -155,6 +157,8 @@ nowin:;
         y4m_n++;
     }
 }
+
+static void present(Ctx *c, int lay, int hb, int fw, int fh) { present_ex(c, lay, hb, fw, fh, !disp_order, 1); }
 
 typedef struct Pend { int lay, hb, w, h, valid; } Pend;
 static Pend pend;
@@ -218,6 +222,9 @@ static double cpu_ms(void)
 }
 typedef struct QItem {
     int end;
+    int pres;                 /* afficher l'image de clé pkey (ordre de dav1d) */
+    const void *pkey;
+    int pw, ph, plyt, phb;
     Av1P1Frame fr;
     Dav1dSequenceHeader seq;
     Dav1dFrameHeader hdr;
@@ -241,6 +248,7 @@ static double thr_cpu_ms(pthread_t th)
 static double cpu_cons, cpu_pont, cpu_pont0, cpu_main0;
 static pthread_t main_thr;
 
+static pthread_mutex_t prod_mtx = PTHREAD_MUTEX_INITIALIZER;   /* plusieurs producteurs */
 static QItem *q_reserve(void)
 {
     pthread_mutex_lock(&q_mtx);
@@ -261,10 +269,12 @@ static void q_push(void)
 static void on_frame_q(void *opaque, const Av1P1Frame *fr)
 {
     const double t0 = tnow();
+    pthread_mutex_lock(&prod_mtx);
     if (!pont_thr_ok) { pont_thr = pthread_self(); pont_thr_ok = 1; cpu_pont0 = pthread_equal(pont_thr, main_thr) ? cpu_main0 : 0; }
     cpu_pont = thr_cpu_ms(pont_thr);
     QItem *it = q_reserve();
     it->end = 0;
+    it->pres = 0;
     it->fr = *fr;
     it->seq = *fr->seq;
     it->hdr = *fr->hdr;
@@ -274,10 +284,31 @@ static void on_frame_q(void *opaque, const Av1P1Frame *fr)
     it->fr.jobs = NULL; it->fr.internal = NULL;
     T_copy += tnow() - t0;
     q_push();
+    pthread_mutex_unlock(&prod_mtx);
 }
 
 static void on_frame(void *opaque, const Av1P1Frame *fr);
 static void flush_pending(Ctx *c);
+
+/* images rendues par dav1d, dans l'ordre d'affichage */
+static void got_pictures(Dav1dContext *d)
+{
+    Dav1dPicture pic = { 0 };
+    while (dav1d_get_picture(d, &pic) == 0) {
+        if (disp_order) {
+            pthread_mutex_lock(&prod_mtx);
+            QItem *it = q_reserve();
+            it->end = 0;
+            it->pres = 1;
+            it->pkey = pic.data[0];
+            it->pw = pic.p.w; it->ph = pic.p.h;
+            it->plyt = pic.p.layout; it->phb = pic.p.bpc > 8;
+            q_push();
+            pthread_mutex_unlock(&prod_mtx);
+        }
+        dav1d_picture_unref(&pic);
+    }
+}
 
 static void *q_consumer(void *arg)
 {
@@ -289,6 +320,24 @@ static void *q_consumer(void *arg)
         pthread_mutex_unlock(&q_mtx);
         if (it->end) {
             flush_pending(c);
+        } else if (it->pres) {
+            flush_pending(c);
+            if (!av1_recon_present(c->rec, it->pkey, it->pw, it->ph, it->plyt, it->phb)) {
+                static FILE *dump; static int dump_init;
+                if (!dump_init) { dump_init = 1; const char *dp = getenv("AV1GPU_DUMP_PRES"); if (dp) dump = fopen(dp, "wb"); }
+                if (dump) {
+                    int w8, h8;
+                    const uint8_t *o8 = av1_recon_present_buf(c->rec, &w8, &h8);
+                    static int hdr;
+                    if (!hdr) { fprintf(dump, "YUV4MPEG2 W%d H%d F60:1 Ip A1:1 C420jpeg\n", w8, h8); hdr = 1; }
+                    fprintf(dump, "FRAME\n");
+                    fwrite(o8, 1, (size_t)w8 * h8 * 3 / 2, dump);
+                    fflush(dump);
+                }
+                g_from_atlas = 1;
+                present_ex(c, it->plyt, it->phb, it->pw, it->ph, 1, 0);
+                g_from_atlas = 0;
+            }
         } else {
             on_frame(c, &it->fr);
         }
@@ -390,6 +439,7 @@ static int run(Ctx *c, const char *path)
     Dav1dSettings s;
     dav1d_default_settings(&s);
     s.n_threads = nthreads;
+    if (play) s.apply_grain = 0;   /* le grain n'est pas appliqué : l'image rendue est celle décodée */
     s.max_frame_delay = nthreads > 1 ? fdelay : 1;
     s.logger.callback = NULL;
     if (nthreads > 1) fprintf(stderr, "dav1d : %d fils, %d images en parallèle\n", nthreads, dav1d_get_frame_delay(&s));
@@ -416,15 +466,32 @@ static int run(Ctx *c, const char *path)
         memcpy(dav1d_data_create(&data, sz), buf, sz);
         do {
             int r = dav1d_send_data(d, &data);
-            Dav1dPicture pic = { 0 };
-            while (dav1d_get_picture(d, &pic) == 0) dav1d_picture_unref(&pic);
+            got_pictures(d);
             if (r < 0 && r != DAV1D_ERR(EAGAIN)) { data.sz = 0; break; }
         } while (data.sz);
     }
-    Dav1dPicture pic = { 0 };
-    while (dav1d_get_picture(d, &pic) == 0) dav1d_picture_unref(&pic);
+    if (q_on) {   /* vider : dav1d rend les dernières images */
+        Dav1dPicture pic = { 0 };
+        int rr;
+        while ((rr = dav1d_get_picture(d, &pic)) == 0 || rr == DAV1D_ERR(EAGAIN)) {
+            if (rr == 0) {
+                if (disp_order) {
+                    pthread_mutex_lock(&prod_mtx);
+                    QItem *it = q_reserve();
+                    it->end = 0; it->pres = 1; it->pkey = pic.data[0];
+                    it->pw = pic.p.w; it->ph = pic.p.h; it->plyt = pic.p.layout; it->phb = pic.p.bpc > 8;
+                    q_push();
+                    pthread_mutex_unlock(&prod_mtx);
+                }
+                dav1d_picture_unref(&pic);
+            } else break;
+        }
+    } else {
+        Dav1dPicture pic = { 0 };
+        while (dav1d_get_picture(d, &pic) == 0) dav1d_picture_unref(&pic);
+    }
     dav1d_close(&d);
-    if (q_on) { QItem *it = q_reserve(); it->end = 1; q_push(); pthread_join(q_thr, NULL); }
+    if (q_on) { pthread_mutex_lock(&prod_mtx); QItem *it = q_reserve(); it->end = 1; it->pres = 0; q_push(); pthread_mutex_unlock(&prod_mtx); pthread_join(q_thr, NULL); }
     flush_pending(c);
     free(buf);
     ivf_close(&ivf);
@@ -487,6 +554,7 @@ int main(int argc, char **argv)
     async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
     av1_recon_set_async(c.rec, async_play);
     q_on = async_play;
+    disp_order = q_on && want_win_any() && !getenv("AV1GPU_DECODE_ORDER");
     av1_recon_set_out8(c.rec, play && want_win_any() && !getenv("AV1GPU_CPU_OUT"), y4m_out != NULL || !play || getenv("AV1GPU_CHECK_OUT8") != NULL);
     CPU0 = cpu_ms();
     main_thr = pthread_self();

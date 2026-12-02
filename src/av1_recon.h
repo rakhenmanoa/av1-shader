@@ -29,6 +29,11 @@ const uint16_t *av1_recon_row(const Av1Recon *r, int plane, int y);
  * av1_recon_sync() attend la fin (à appeler avant de lire les pixels) et
  * renvoie le temps GPU (µs). La trame suivante attend d'elle-même la précédente. */
 void av1_recon_set_async(Av1Recon *r, int on);
+/* Affichage dans l'ordre de dav1d : l'image de clé key (data[0] de la Dav1dPicture
+ * rendue par dav1d_get_picture) est convertie en I420 8 bits depuis l'atlas GPU.
+ * Renvoie 0 si fait, 1 si l'image n'est pas dans l'atlas. Synchrone. */
+int av1_recon_present(Av1Recon *r, const void *key, int width, int height, int layout, int hbd);
+const uint8_t *av1_recon_present_buf(const Av1Recon *r, int *w, int *h);
 /* Sortie d'affichage : le GPU produit aussi l'image en I420 8 bits tassé (Y W*H,
  * puis U et V W/2*H/2, W et H rendus pairs). Sans keep_full, l'image complète
  * n'est plus relue (av1_recon_pixel/row deviennent invalides). */

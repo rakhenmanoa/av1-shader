@@ -41,6 +41,9 @@ struct Av1Recon {
     VkBuf atlas;
     int atlas_ok, a_w, a_h;
     size_t refsz;
+    size_t tpoff[3], tpcw[3];         /* géométrie d'un emplacement de l'atlas */
+    VkBuf bpres;                      /* image à afficher, I420 8 bits */
+    int pres_w, pres_h, pres_ok;
     struct { const void *key; unsigned long stamp; int valid; } slot[NSLOT];
     unsigned long clock;
     int nplanes;
@@ -135,6 +138,7 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->copy);
     vk_pipe_destroy(r->vk, &r->copy2);
     vk_pipe_destroy(r->vk, &r->out8);
+    vk_buf_destroy(r->vk, &r->bpres);
     vk_pipe_destroy(r->vk, &r->lr);
     free(r);
 }
@@ -157,6 +161,47 @@ static int slot_live(const Av1Recon *r, const Av1P1Frame *fr, int k)
 }
 
 void av1_recon_set_async(Av1Recon *r, int on) { r->vk->async = on; }
+
+/* Image de l'atlas (clé = data[0] de l'image dav1d) convertie en I420 8 bits pour
+ * l'affichage, sur l'emplacement Vulkan 2 ; synchrone. 0 si fait, 1 si absente. */
+int av1_recon_present(Av1Recon *r, const void *key, int width, int height, int layout, int hbd)
+{
+    VkCtx *vk = r->vk;
+    int s = -1;
+    for (int k = 0; k < NSLOT; k++)
+        if (r->slot[k].valid && r->slot[k].key == key) s = k;
+    if (s < 0 || !r->atlas_ok) return 1;
+    const int W = width & ~1, H = height & ~1;
+    const size_t words = ((size_t)W * H * 3 / 2 + 3) / 4;
+    if (vk_buf_reserve(vk, &r->bpres, words * 4)) return 1;
+    r->bpres.no_up = 1;
+    r->bpres.no_down = 0;
+    const int saved = vk->slot, sasync = vk->async;
+    vk->slot = 2;
+    vk->async = 0;
+    VkBuf *bo[2] = { &r->atlas, &r->bpres };
+    vk_pipe_bind(vk, &r->out8, bo);
+    const int flags = (hbd ? 2 : 0) | (layout == DAV1D_PIXEL_LAYOUT_I400 ? 16 : 0) |
+                      (layout != DAV1D_PIXEL_LAYOUT_I444 ? 32 : 0) | (layout == DAV1D_PIXEL_LAYOUT_I420 ? 64 : 0);
+    const size_t base = (size_t)s * r->refsz;
+    PC pc = { { W, H, W / 2, H / 2,
+                (int32_t)(base + r->tpoff[0]), (int32_t)(base + r->tpoff[1]), (int32_t)(base + r->tpoff[2]),
+                (int32_t)r->tpcw[0], (int32_t)r->tpcw[1], (int32_t)r->tpcw[2], flags, (int32_t)words } };
+    VkStep st = { &r->out8, &pc, 1024, 1, 1 };
+    const double us = vk_run_steps(vk, &st, 1);
+    vk->slot = saved;
+    vk->async = sasync;
+    if (us < 0) return 1;
+    r->pres_w = W; r->pres_h = H; r->pres_ok = 1;
+    return 0;
+}
+
+const uint8_t *av1_recon_present_buf(const Av1Recon *r, int *w, int *h)
+{
+    if (!r->pres_ok) return NULL;
+    *w = r->pres_w; *h = r->pres_h;
+    return r->bpres.map;
+}
 void av1_recon_set_out8(Av1Recon *r, int on, int keep_full) { r->want_out8 = on; r->keep_full = keep_full; }
 const uint8_t *av1_recon_out8(const Av1Recon *r, int *w, int *h)
 {
@@ -335,6 +380,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         tpoff[p] = refsz;
         tpcw[p] = cw;
         refsz += cw * ch;
+        r->tpoff[p] = tpoff[p];
+        r->tpcw[p] = tpcw[p];
     }
     if (!r->atlas_ok || r->refsz != refsz || r->a_w != fw || r->a_h != fh) {
         if (r->atlas_ok) vk_buf_destroy(vk, &r->atlas);
@@ -641,7 +688,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     r->st.gpu_us = vk_run_steps(vk, steps, ns);
     if (vk->async) r->pq[r->npq++] = myslot;
     else r->rd = r->F;
-    r->cur = (myslot + 1) % VK_SLOTS;
+    r->cur = (myslot + 1) % 2;      /* emplacements 0 et 1 ; le 2 sert à l'affichage */
     r->slot[cur_slot].key = fr->cur_key;
     r->slot[cur_slot].valid = 1;
     r->slot[cur_slot].stamp = ++r->clock;

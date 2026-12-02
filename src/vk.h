@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <vulkan/vulkan.h>
 
-#define VK_SLOTS 2   /* séquences GPU en vol simultanément (mode asynchrone) */
+#define VK_SLOTS 3   /* séquences GPU : 2 trames en vol + 1 pour l'affichage */
 
 typedef struct VkCtx {
     VkInstance instance;
