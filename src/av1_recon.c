@@ -220,7 +220,7 @@ static int slot_live(const Av1Recon *r, const Av1P1Frame *fr, int k)
 void av1_recon_set_async(Av1Recon *r, int on) { r->vk->async = on; }
 
 /* Image de l'atlas (clé = data[0] de l'image dav1d) convertie en I420 8 bits pour
- * l'affichage, sur l'emplacement Vulkan 2 ; synchrone. 0 si fait, 1 si absente. */
+ * l'affichage, sur le dernier emplacement Vulkan ; synchrone. 0 si fait, 1 si absente. */
 int av1_recon_present(Av1Recon *r, const void *key, int width, int height, int layout, int hbd)
 {
     VkCtx *vk = r->vk;
@@ -234,7 +234,7 @@ int av1_recon_present(Av1Recon *r, const void *key, int width, int height, int l
     r->bpres.no_up = 1;
     r->bpres.no_down = 0;
     const int saved = vk->slot, sasync = vk->async;
-    vk->slot = 2;
+    vk->slot = VK_SLOTS - 1;
     vk->async = 0;
     VkBuf *bo[2] = { &r->atlas, &r->bpres };
     vk_pipe_bind(vk, &r->out8, bo);
@@ -789,7 +789,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     r->st.gpu_us = vk_run_steps(vk, steps, ns);
     if (vk->async) r->pq[r->npq++] = myslot;
     else r->rd = r->F;
-    r->cur = (myslot + 1) % 2;      /* emplacements 0 et 1 ; le 2 sert à l'affichage */
+    r->cur = (myslot + 1) % (VK_SLOTS - 1);   /* le dernier emplacement sert à l'affichage */
     r->slot[cur_slot].key = fr->cur_key;
     r->slot[cur_slot].valid = 1;
     r->slot[cur_slot].stamp = ++r->clock;

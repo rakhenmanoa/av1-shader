@@ -161,17 +161,25 @@ nowin:;
 static void present(Ctx *c, int lay, int hb, int fw, int fh) { present_ex(c, lay, hb, fw, fh, !disp_order, 1); }
 
 typedef struct Pend { int lay, hb, w, h, valid; } Pend;
-static Pend pend;
+/* trames soumises au GPU, pas encore attendues (ordre de soumission) */
+#define NPEND (VK_SLOTS - 1)
+static Pend pend[NPEND];
+static int npend, max_pend = NPEND - 1;   /* attendre la plus ancienne au-delà */
 static int async_play;
-/* trame précédente (mode asynchrone) : attendre le GPU puis l'afficher */
-static void flush_pending(Ctx *c)
+static void flush_oldest(Ctx *c)
 {
-    if (!pend.valid) return;
-    pend.valid = 0;
+    if (!npend) return;
+    const Pend p = pend[0];
+    for (int i = 1; i < npend; i++) pend[i - 1] = pend[i];
+    npend--;
     const double t0 = tnow();
     c->gpu_us += av1_recon_sync(c->rec);
     T_rec += tnow() - t0;
-    present(c, pend.lay, pend.hb, pend.w, pend.h);
+    present(c, p.lay, p.hb, p.w, p.h);
+}
+static void flush_pending(Ctx *c)
+{
+    while (npend) flush_oldest(c);
 }
 
 /* ---- mode lecture à deux fils : dav1d (+ pont) d'un côté, reconstruction GPU et
@@ -384,8 +392,8 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     const Av1ReconStats *st = av1_recon_stats(c->rec);
     if (async_play) {
         /* la trame courante part sur le GPU ; on affiche la précédente pendant ce temps */
-        flush_pending(c);
-        pend = (Pend){ fr->seq->layout, fr->seq->hbd, fr->width, fr->height, 1 };
+        pend[npend++] = (Pend){ fr->seq->layout, fr->seq->hbd, fr->width, fr->height, 1 };
+        while (npend > max_pend) flush_oldest(c);
     } else {
         c->gpu_us += st->gpu_us;
         present(c, fr->seq->layout, fr->seq->hbd, fr->width, fr->height);
@@ -558,6 +566,7 @@ int main(int argc, char **argv)
     async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
     av1_recon_set_async(c.rec, async_play);
     q_on = async_play;
+    if (getenv("AV1GPU_INFLIGHT")) { max_pend = atoi(getenv("AV1GPU_INFLIGHT")); if (max_pend < 1) max_pend = 1; if (max_pend > NPEND - 1) max_pend = NPEND - 1; }
     if (q_on && !getenv("AV1GPU_COEF_COPY")) av1p1_set_coef_alloc(av1_recon_coef_alloc, c.rec);
     disp_order = q_on && want_win_any() && !getenv("AV1GPU_DECODE_ORDER");
     av1_recon_set_out8(c.rec, play && want_win_any() && !getenv("AV1GPU_CPU_OUT"), y4m_out != NULL || !play || getenv("AV1GPU_CHECK_OUT8") != NULL);
