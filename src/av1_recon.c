@@ -694,6 +694,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                               (int32_t)start[NCLS * l + 2], (int32_t)nres,
                               (int32_t)start[NCLS * l + 3], (int32_t)ncp } };
             steps[ns] = (VkStep){ &r->fused, NULL, gx, gy, 1 };
+            steps[ns].aux = (int)tot;
             ns++;
             continue;
         }
@@ -781,7 +782,13 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         ns++;
     }
     /* les pointeurs de constantes doivent rester valides : pcs ne bouge plus ici */
-    for (size_t k = 0; k < ns; k++) steps[k].pc = &pcs[k];
+    for (size_t k = 0; k < ns; k++) {
+        steps[k].pc = &pcs[k];
+        const VkPipe *pp = steps[k].pipe;   /* catégories du profilage GPU */
+        steps[k].tag = pp == &r->fused || pp == &r->pred || pp == &r->mc || pp == &r->resid || pp == &r->comp ? 1 :
+                       pp == &r->lf ? 2 : pp == &r->cdef || pp == &r->copy ? 3 : pp == &r->lr || pp == &r->copy2 ? 4 :
+                       pp == &r->refcopy ? 5 : pp == &r->out8 ? 6 : 7;
+    }
     r->st.plan_us = now_us() - t0;
     { static double a, b, cc, d1, d2, d3, d4; static int k; a += tq0 - t0; b += tq1 - tq0; cc += tq2 - tq1;
       d1 += tq3 - tq2; d2 += tq4 - tq3; d3 += tq5 - tq4; d4 += now_us() - tq5;

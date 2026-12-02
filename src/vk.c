@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define PROF_MAX 2048
+static VkQueryPool profq;
 
 #define VKCHECK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { \
     fprintf(stderr, "Vulkan: %s -> %d (%s:%d)\n", #x, r_, __FILE__, __LINE__); \
@@ -135,6 +137,7 @@ void vk_destroy(VkCtx *ctx)
         if (ctx->cbs[s]) vkFreeCommandBuffers(ctx->dev, ctx->cmdpool, 1, &ctx->cbs[s]);
     }
     if (ctx->tsq) vkDestroyQueryPool(ctx->dev, ctx->tsq, NULL);
+    if (profq) { vkDestroyQueryPool(ctx->dev, profq, NULL); profq = VK_NULL_HANDLE; }
     vkDestroyDescriptorPool(ctx->dev, ctx->dpool, NULL);
     vkDestroyCommandPool(ctx->dev, ctx->cmdpool, NULL);
     vkDestroyDevice(ctx->dev, NULL);
@@ -320,8 +323,37 @@ void vk_pipe_destroy(VkCtx *ctx, VkPipe *p)
     memset(p, 0, sizeof(*p));
 }
 
+static int prof_on = -1, prof_n[VK_SLOTS];
+static uint8_t prof_tag[VK_SLOTS][PROF_MAX];
+static int prof_aux[VK_SLOTS][PROF_MAX];
+static VkProf prof;
+const VkProf *vk_prof(void) { return &prof; }
+static int prof_bucket(int ops)
+{
+    int b = 0;   /* <16, <64, <256, <1024, <4096, <16384, >= */
+    for (int lim = 16; b < VK_PROF_BUCKETS - 1 && ops >= lim; lim *= 4) b++;
+    return b;
+}
+static void prof_read(VkCtx *ctx, int s)
+{
+    const int n = prof_n[s];
+    prof_n[s] = 0;
+    if (n < 2 || !profq) return;
+    static uint64_t ts[PROF_MAX];
+    if (vkGetQueryPoolResults(ctx->dev, profq, (uint32_t)s * PROF_MAX, (uint32_t)n, n * sizeof(uint64_t), ts,
+                              sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS) return;
+    for (int i = 1; i < n; i++) {
+        const double us = (double)(ts[i] - ts[i - 1]) * ctx->ts_period_ns / 1000.0;
+        const int t = prof_tag[s][i] < VK_PROF_TAGS ? prof_tag[s][i] : 0;
+        prof.us[t] += us; prof.n[t]++;
+        if (t == 1) { const int b = prof_bucket(prof_aux[s][i]); prof.bus[b] += us; prof.bn[b]++; prof.bops[b] += prof_aux[s][i]; }
+    }
+    prof.frames++;
+}
+
 static double read_ts(VkCtx *ctx, int s)
 {
+    if (prof_on > 0) prof_read(ctx, s);
     double us = -1;
     if (ctx->tsq) {
         uint64_t ts[2];
@@ -419,6 +451,21 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         vkCmdResetQueryPool(cb, ctx->tsq, 2 * slot, 2);
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->tsq, 2 * slot);
     }
+    if (prof_on < 0) {
+        prof_on = getenv("AV1GPU_GPROF") && ctx->tsq;
+        if (prof_on) {
+            VkQueryPoolCreateInfo qpci = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = PROF_MAX * VK_SLOTS };
+            if (vkCreateQueryPool(ctx->dev, &qpci, NULL, &profq) != VK_SUCCESS) prof_on = 0;
+        }
+    }
+    const int prof_here = prof_on > 0 && nsteps + 1 < PROF_MAX;
+    if (prof_here) {
+        vkCmdResetQueryPool(cb, profq, (uint32_t)slot * PROF_MAX, (uint32_t)nsteps + 1);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, profq, (uint32_t)slot * PROF_MAX);
+        prof_n[slot] = (int)nsteps + 1;
+        for (size_t s = 0; s < nsteps; s++) { prof_tag[slot][s + 1] = (uint8_t)steps[s].tag; prof_aux[slot][s + 1] = steps[s].aux; }
+    }
     VkMemoryBarrier cc = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
@@ -439,6 +486,8 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         if (p->pc_size)
             vkCmdPushConstants(cb, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p->pc_size, st->pc);
         vkCmdDispatch(cb, st->gx, st->gy ? st->gy : 1, st->gz ? st->gz : 1);
+        if (prof_here)
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, profq, (uint32_t)(slot * PROF_MAX + s + 1));
     }
     if (ctx->tsq)
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx->tsq, 2 * slot + 1);

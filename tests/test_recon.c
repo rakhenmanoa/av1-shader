@@ -296,7 +296,8 @@ static void on_frame_q(void *opaque, const Av1P1Frame *fr)
 }
 
 static void on_frame(void *opaque, const Av1P1Frame *fr);
-static QItem *cons_item;   /* élément en cours côté consommateur (coefficients sans copie) */
+static QItem *cons_item;
+static long n_indep, n_nonref, n_seen;   /* élément en cours côté consommateur (coefficients sans copie) */
 static void flush_pending(Ctx *c);
 
 /* images rendues par dav1d, dans l'ordre d'affichage */
@@ -384,6 +385,15 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
         for (int i = 0; i < fr->n_ops; i++) k[fr->ops[i].kind]++;
         fprintf(stderr, "  trame %ld : ops intra %d cflp %d cfla %d pal %d resid %d ; capture : %d prédictions, %d jobs\n",
                 c->frames - 1, k[0], k[1], k[2], k[3], k[4], fr->n_ipred, fr->n_jobs);
+    }
+    {   /* statistique : la trame pourrait-elle être reconstruite avec la précédente ? */
+        static const void *prev_key;
+        int dep = 0;
+        for (int i = 0; i < fr->n_refs; i++) if (prev_key && fr->refs[i].data[0] == prev_key) dep = 1;
+        n_indep += prev_key && !dep;
+        n_nonref += fr->hdr->refresh_frame_flags == 0;
+        n_seen++;
+        prev_key = fr->cur_key;
     }
     const double t_r0 = tnow();
     if (cons_item) av1_recon_adopt_coefs(c->rec, &cons_item->bufs.p[2], &cons_item->bufs.cap[2]);
@@ -595,6 +605,18 @@ int main(int argc, char **argv)
                        cpu_cons / n, (cpu_pont - cpu_pont0) / n, (cpu - cpu_cons - (cpu_pont - cpu_pont0)) / n);
         }
         { const double *q = av1p1_timers();
+    { const VkProf *pf = vk_prof();
+      if (pf->frames) {
+          static const char *nm[VK_PROF_TAGS] = { "début", "niveaux", "déblocage", "CDEF", "restauration", "copie vers l'atlas", "sortie 8 bits", "envoi des références" };
+          printf("GPU par étape (µs/trame, %ld trames) :", pf->frames);
+          for (int t = 0; t < VK_PROF_TAGS; t++) if (pf->n[t]) printf(" %s %.0f (%.1f étapes)", nm[t], pf->us[t] / pf->frames, (double)pf->n[t] / pf->frames);
+          printf("\nNiveaux par largeur (opérations) : ");
+          static const char *bk[VK_PROF_BUCKETS] = { "<16", "<64", "<256", "<1k", "<4k", "<16k", "<64k", ">=64k" };
+          for (int b = 0; b < VK_PROF_BUCKETS; b++) if (pf->bn[b]) printf(" [%s : %.1f niveaux/trame, %.0f µs/trame, %.1f µs/niveau]", bk[b], (double)pf->bn[b] / pf->frames, pf->bus[b] / pf->frames, pf->bus[b] / pf->bn[b]);
+          printf("\n");
+      }
+      if (n_seen) printf("Trames sans référence à la précédente : %.1f %%, jamais référencées : %.1f %%\n", 100.0 * n_indep / n_seen, 100.0 * n_nonref / n_seen);
+    }
           printf("Dans le pont (ms/trame) : statistiques %.1f, parcours %.1f, filtres %.1f, build_jobs %.1f, mise à zéro coefs %.1f\n", q[0] / n, q[1] / n, q[2] / n, q[3] / n, q[4] / n); }
         printf("Consommateur : occupé %.1f ms/trame, en attente de dav1d %.1f ms/trame%s\n", T_cb / n, T_idle / n, q_on ? " (fil séparé)" : "");
         if (q_on) printf("Passage des données de trame (fil dav1d) : %.1f ms/trame\n", T_copy / n);

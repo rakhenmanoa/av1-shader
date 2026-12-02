@@ -79,7 +79,19 @@ typedef struct VkStep {
     const void *pc;       /* copié à l'enregistrement */
     uint32_t gx, gy, gz;  /* gy, gz = 0 vaut 1 */
     int nobar;            /* pas de barrière avant cette étape (indépendante de la précédente) */
+    int tag, aux;         /* profilage (AV1GPU_GPROF) : catégorie, nombre d'opérations */
 } VkStep;
+
+/* Profilage GPU par étape (AV1GPU_GPROF=1) : horodatage après chaque étape,
+ * temps cumulés par catégorie et, pour la catégorie 1, par largeur (aux). */
+#define VK_PROF_TAGS 8
+#define VK_PROF_BUCKETS 8
+typedef struct VkProf {
+    double us[VK_PROF_TAGS]; long n[VK_PROF_TAGS];
+    double bus[VK_PROF_BUCKETS]; long bn[VK_PROF_BUCKETS]; long bops[VK_PROF_BUCKETS];
+    long frames;
+} VkProf;
+const VkProf *vk_prof(void);
 
 /* Enregistre toutes les étapes dans un seul tampon de commandes (barrière entre
  * chaque), envoie les tampons en VRAM avant, les relit après, et attend. */
