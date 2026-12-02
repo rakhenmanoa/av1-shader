@@ -52,6 +52,7 @@ Gains estimés à partir des profils ; à confirmer par mesure.
 | 7 | Planification (niveaux) sur le GPU, opérations envoyées sans tri | 0,3 à 0,5, incertain | nul | très élevé |
 | 8 | Sauter les copies de pixels de bord intra pendant le parcours (patch dav1d) | environ 0,1 | nul | faible |
 | 9 | Déquantification des coefficients sur le GPU (envoyer les jetons bruts et la table de quantification) | moins de 0,2 | nul | moyen |
+| 11 | Coefficients : fin utile déduite de eob (table de parcours) au lieu de relire les zéros, remise à zéro limitée à la zone copiée — **fait** | 0,5 à 0,8 | 1 fil : un peu plus rapide | moyen |
 | 10 | Pont sur un autre cœur que la lecture entropique, même en mode 1 fil (la chaîne critique ne garde que la lecture) | environ 0 (plus si combiné à la piste 1) | 1 fil : de ~86 vers ~120-130 images/s | moyen à élevé |
 
 Total si tout aboutit : environ 2 à 2,5 ms/image en mode 1 fil

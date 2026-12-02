@@ -15,6 +15,7 @@
 
 #include "src/internal.h"
 #include "src/tables.h"
+#include "src/scan.h"
 
 #include "av1_pass1.h"
 
@@ -60,6 +61,7 @@ typedef struct Bridge {
     int32_t *lfe;
     size_t lfe_n, lfe_cap;
     uint8_t *lvb;             /* copie des niveaux de déblocage */
+    int zeroed;               /* coefficients déjà remis à zéro par build_jobs */
     /* tables d'adresses de la trame en cours (locate, find_src) */
     struct { const uint8_t *base, *end; uint32_t stride; int slot, pl, id; } sm[21];
     int nsm, sm_last;
@@ -1067,12 +1069,43 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
 
 /* ---- notes du parcours -> jobs GPU -------------------------------------- */
 
+/* borne[tx][classe][eob] = 1 + position de stockage maximale des indices de
+ * parcours 0..eob, selon decode_coefs (recon_tmpl.c) */
+static uint16_t *g_cbound[N_RECT_TX_SIZES][3];
+static int coef_bound(int tx, int txtp, int eob)
+{
+    const int cls = dav1d_tx_type_class[txtp];
+    uint16_t *p = g_cbound[tx][cls];
+    if (!p) {
+        const TxfmInfo *t = &dav1d_txfm_dimensions[tx];
+        const int slw = imin(t->lw, TX_32X32), slh = imin(t->lh, TX_32X32);
+        const int n = (4 << slw) * (4 << slh);
+        p = malloc((size_t)n * sizeof(*p));
+        unsigned m = 0;
+        for (int i = 0; i < n; i++) {
+            unsigned rc;
+            if (cls == TX_CLASS_2D) rc = dav1d_scans[tx][i];
+            else if (cls == TX_CLASS_H) rc = (unsigned)i;
+            else rc = ((unsigned)(i & ((4 << slw) - 1)) << (slh + 2)) | (unsigned)(i >> (slw + 2));
+            if (rc > m) m = rc;
+            p[i] = (uint16_t)(m + 1);
+        }
+        g_cbound[tx][cls] = p;
+    }
+    return p[eob];
+}
+
 static void build_jobs(Bridge *br, Dav1dFrameContext *f)
 {
     const int hbd = !!f->seq_hdr->hbd;
     const int light = !!(br->flags & AV1P1_LIGHT);
     const int compact = !!(br->flags & AV1P1_COMPACT);
     const int esz = compact && !hbd ? 2 : 4;
+    static int chk = -1;
+    if (chk < 0) chk = getenv("AV1GPU_COEF_CHECK") != NULL;
+    /* remise à zéro limitée aux zones copiées : sans passe 2 CPU, et si tout a été enregistré */
+    const int zero_after = compact && !(br->flags & AV1P1_CPU_PASS2) && !br->n_unsup && !chk;
+    br->zeroed = zero_after;
     br->jobs = grow(br->jobs, &br->jobs_cap, br->n_rec + 1, sizeof(Av1TxJob));
     size_t ncf = 0;
     for (size_t i = 0; i < br->n_rec; i++) {
@@ -1081,15 +1114,21 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
         if (compact) {
             /* jusqu'au dernier coefficient non nul (ordre de stockage) */
             br->coefs = grow(br->coefs, &br->coefs_cap, (ncf + cnt) * esz / 4 + 1, 4);
-            /* dernier non nul : recherche à rebours par mots de 64 bits, puis copie du préfixe */
-            const uint64_t *w = r->cf;
-            int nw = cnt * esz / 8;              /* cnt est un multiple de 16 */
-            while (nw > 0 && !w[nw - 1]) nw--;
-            int last = nw * 8 / esz;
-            if (nw) {
+            /* borne déduite de eob : position de stockage maximale parmi les indices
+             * de parcours 0..eob (dav1d n'écrit que là) ; pas de relecture des zéros */
+            const int last = r->eob >= 0 ? coef_bound(r->tx, r->txtp, r->eob) : 0;
+            if (chk) {
                 const uint8_t *eb = (const uint8_t *)r->cf;
-                while (last > 0 && !(esz == 2 ? ((const int16_t *)eb)[last - 1] : ((const int32_t *)eb)[last - 1])) last--;
+                int real = cnt;
+                while (real > 0 && !(esz == 2 ? ((const int16_t *)eb)[real - 1] : ((const int32_t *)eb)[real - 1])) real--;
+                if (real > last) {
+                    fprintf(stderr, "coefficients : borne %d < dernier non nul %d (tx %d, txtp %d, eob %d)\n", last, real, r->tx, r->txtp, r->eob);
+                    abort();
+                }
+            }
+            if (last) {
                 memcpy((uint8_t *)br->coefs + ncf * esz, r->cf, (size_t)last * esz);
+                if (zero_after) memset((void *)r->cf, 0, (size_t)last * esz);   /* seule zone écrite par dav1d */
             }
             br->ops[r->op_idx].aux0 = (int32_t)ncf;
             br->ops[r->op_idx].aux1 = last;
@@ -1277,7 +1316,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     /* La 1re passe n'écrit que les coefficients non nuls et suppose le tampon
      * à zéro ; c'est d'habitude la 2e passe de dav1d qui le remet à zéro.
      * Sans elle, on le fait ici, une fois les données consommées. */
-    if (!(br->flags & AV1P1_CPU_PASS2)) {
+    if (!(br->flags & AV1P1_CPU_PASS2) && !br->zeroed) {
         const double tz = p1_now();
         zero_coefs(f);
         p1_t[4] += p1_now() - tz;
