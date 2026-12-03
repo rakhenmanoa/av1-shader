@@ -29,6 +29,7 @@ typedef struct VkCtx {
      * une copie de transit. GPU intégré (Adreno, Intel) : accès direct. */
     int use_staging;
     int has_s16;               /* storageBuffer16BitAccess */
+    int has_clock;             /* VK_KHR_shader_clock (mesure AV1GPU_CLOCK) */
 } VkCtx;
 
 typedef struct VkBuf {

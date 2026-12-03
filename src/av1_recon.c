@@ -20,6 +20,7 @@
 #include "recon_out8_spv.h"
 #include "recon_fused_spv.h"
 #include "recon_inter_spv.h"
+#include "recon_fused_clk_spv.h"
 
 #define NSLOT 10
 
@@ -29,6 +30,7 @@ typedef struct FrameSet {
     int have_bup, have_bufs;
     VkBuf *bfin;              /* tampon de la trame finale : bpix, ou bpix2 après le CDEF */
     VkBuf *cbuf;              /* coefficients prêtés par le pont (sans copie), gardés le temps du GPU */
+    VkBuf bdbg;               /* mesure AV1GPU_CLOCK */
     int o8_w, o8_h;
 } FrameSet;
 
@@ -39,7 +41,9 @@ struct Av1Recon {
     size_t map_cap[3];
     int pq[VK_SLOTS], npq;            /* emplacements soumis, pas encore attendus (ordre) */
     VkCtx *vk;
-    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8, fused, inter;
+    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8, fused, inter, fusedclk;
+    int clk;                    /* mesure AV1GPU_CLOCK : cycles par phase (shader fusionné avec horloge) */
+    double clk_acc[40]; long clk_frames;
     int split_inter;            /* MC et composées dans recon_inter (pipeline léger) */
     int fuse;                   /* un dispatch par niveau (recon_fused) */
     int want_out8, keep_full;
@@ -102,7 +106,9 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48) ||
         vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48) ||
         vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), 8, 72) ||
-        vk_pipe_create(vk, &r->inter, recon_inter_spv, sizeof(recon_inter_spv), 8, 72)) {
+        vk_pipe_create(vk, &r->inter, recon_inter_spv, sizeof(recon_inter_spv), 8, 72) ||
+        (getenv("AV1GPU_CLOCK") && vk->has_clock &&
+         (r->clk = 1, vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), 9, 72)))) {
         free(r);
         return NULL;
     }
@@ -200,6 +206,7 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->out8);
     vk_pipe_destroy(r->vk, &r->fused);
     vk_pipe_destroy(r->vk, &r->inter);
+    if (r->clk) vk_pipe_destroy(r->vk, &r->fusedclk);
     vk_buf_destroy(r->vk, &r->bpres);
     vk_pipe_destroy(r->vk, &r->lr);
     free(r);
@@ -279,7 +286,21 @@ double av1_recon_sync(Av1Recon *r)
     for (int i = 1; i < r->npq; i++) r->pq[i - 1] = r->pq[i];
     r->npq--;
     r->rd = &r->fs[s];
-    return vk_wait_slot(r->vk, s);
+    const double us = vk_wait_slot(r->vk, s);
+    if (r->clk && r->rd->bdbg.map) {
+        const uint32_t *d = r->rd->bdbg.map;
+        for (int i = 0; i < 40; i++) r->clk_acc[i] += d[i];
+        r->clk_frames++;
+    }
+    return us;
+}
+
+/* mesure AV1GPU_CLOCK : sommes (unités de 16 cycles) et nombre de trames ; 0 si inactive */
+long av1_recon_clock(const Av1Recon *r, double out[40])
+{
+    if (!r->clk) return 0;
+    memcpy(out, r->clk_acc, sizeof(r->clk_acc));
+    return r->clk_frames;
 }
 
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y)
@@ -707,6 +728,11 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         VkBuf *bf[8] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb };
         vk_pipe_bind(vk, &r->fused, bf);
         vk_pipe_bind(vk, &r->inter, bf);
+        if (r->clk && !vk_buf_reserve(vk, &r->F->bdbg, 256)) {
+            memset(r->F->bdbg.map, 0, 256);
+            VkBuf *bfc[9] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
+            vk_pipe_bind(vk, &r->fusedclk, bfc);
+        }
     }
 
     /* étapes : une ou deux par niveau */
@@ -753,7 +779,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                                   (int32_t)start[NCLS * l + 1], inter || !split ? (int32_t)nmc : 0,
                                   (int32_t)start[NCLS * l + 2], inter ? 0 : (int32_t)nres,
                                   (int32_t)start[NCLS * l + 3], inter || !split ? (int32_t)ncp : 0 } };
-                steps[ns] = (VkStep){ inter ? &r->inter : &r->fused, NULL, gx, gy, 1 };
+                steps[ns] = (VkStep){ inter ? &r->inter : r->clk ? &r->fusedclk : &r->fused, NULL, gx, gy, 1 };
                 steps[ns].nobar = !first_in_level;
                 steps[ns].aux = (int)twg;   /* profilage : largeur de ce dispatch */
                 first_in_level = 0;
@@ -855,7 +881,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     for (size_t k = 0; k < ns; k++) {
         steps[k].pc = &pcs[k];
         const VkPipe *pp = steps[k].pipe;   /* catégories du profilage GPU */
-        steps[k].tag = pp == &r->fused || pp == &r->inter || pp == &r->pred || pp == &r->mc || pp == &r->resid || pp == &r->comp ? 1 :
+        steps[k].tag = pp == &r->fused || pp == &r->inter || pp == &r->fusedclk || pp == &r->pred || pp == &r->mc || pp == &r->resid || pp == &r->comp ? 1 :
                        pp == &r->lf ? 2 : pp == &r->cdef || pp == &r->copy ? 3 : pp == &r->lr || pp == &r->copy2 ? 4 :
                        pp == &r->refcopy ? 5 : pp == &r->out8 ? 6 : 7;
     }

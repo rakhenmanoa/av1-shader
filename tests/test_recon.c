@@ -620,6 +620,20 @@ int main(int argc, char **argv)
       }
       if (n_seen) printf("Trames sans référence à la précédente : %.1f %%, jamais référencées : %.1f %%\n", 100.0 * n_indep / n_seen, 100.0 * n_nonref / n_seen);
     }
+    {   /* mesure AV1GPU_CLOCK : cycles GPU par opération, par phase et taille de bloc */
+        double ck[40];
+        const long nf = c.rec ? av1_recon_clock(c.rec, ck) : 0;
+        if (nf) {
+            static const char *tn[5] = { "4x4", "8x8", "16x16", "32x32", "64x64" };
+            printf("Cycles GPU par opération (horloge des shaders, %ld trames) :\n", nf);
+            for (int b = 0; b < 5; b++) {
+                if (!ck[b * 4 + 2] && !ck[21 + b * 2]) continue;
+                printf("  %-6s prédiction %.0f (%.1f/trame)", tn[b], ck[b * 4 + 2] ? 16 * ck[b * 4] / ck[b * 4 + 2] : 0, ck[b * 4 + 2] / nf);
+                printf(", résidu joint %.0f (%.1f/trame)", ck[b * 4 + 3] ? 16 * ck[b * 4 + 1] / ck[b * 4 + 3] : 0, ck[b * 4 + 3] / nf);
+                printf(", résidu seul %.0f (%.1f/trame)\n", ck[21 + b * 2] ? 16 * ck[20 + b * 2] / ck[21 + b * 2] : 0, ck[21 + b * 2] / nf);
+            }
+        }
+    }
           printf("Dans le pont (ms/trame) : statistiques %.1f, parcours %.1f, filtres %.1f, build_jobs %.1f, mise à zéro coefs %.1f\n", q[0] / n, q[1] / n, q[2] / n, q[3] / n, q[4] / n); }
         printf("Consommateur : occupé %.1f ms/trame, en attente de dav1d %.1f ms/trame%s\n", T_cb / n, T_idle / n, q_on ? " (fil séparé)" : "");
         if (q_on) printf("Passage des données de trame (fil dav1d) : %.1f ms/trame\n", T_copy / n);

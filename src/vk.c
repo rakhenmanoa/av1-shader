@@ -94,10 +94,35 @@ int vk_init(VkCtx *ctx, int verbose)
     ctx->has_s16 = s16q.storageBuffer16BitAccess;
     VkPhysicalDevice16BitStorageFeatures s16 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
                                                  .storageBuffer16BitAccess = ctx->has_s16 };
+    /* horloge des shaders : seulement pour la mesure AV1GPU_CLOCK */
+    VkPhysicalDeviceShaderClockFeaturesKHR clk = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
+    const char *exts[1];
+    uint32_t next = 0;
+    if (getenv("AV1GPU_CLOCK")) {
+        uint32_t ne = 0;
+        vkEnumerateDeviceExtensionProperties(ctx->phys, NULL, &ne, NULL);
+        VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof(*ep));
+        vkEnumerateDeviceExtensionProperties(ctx->phys, NULL, &ne, ep);
+        for (uint32_t i = 0; i < ne; i++)
+            if (!strcmp(ep[i].extensionName, VK_KHR_SHADER_CLOCK_EXTENSION_NAME)) ctx->has_clock = 1;
+        free(ep);
+        if (ctx->has_clock) {
+            VkPhysicalDeviceShaderClockFeaturesKHR q = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
+            VkPhysicalDeviceFeatures2 g = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &q };
+            vkGetPhysicalDeviceFeatures2(ctx->phys, &g);
+            ctx->has_clock = q.shaderSubgroupClock;
+        }
+        if (ctx->has_clock) {
+            clk.shaderSubgroupClock = VK_TRUE;
+            s16.pNext = &clk;
+            exts[next++] = VK_KHR_SHADER_CLOCK_EXTENSION_NAME;
+        }
+    }
     VkDeviceCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &s16,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
         .pEnabledFeatures = &feats,
+        .enabledExtensionCount = next, .ppEnabledExtensionNames = exts,
     };
     VKCHECK(vkCreateDevice(ctx->phys, &dci, NULL, &ctx->dev));
     vkGetDeviceQueue(ctx->dev, ctx->qfam, 0, &ctx->queue);
