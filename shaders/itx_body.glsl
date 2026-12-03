@@ -56,9 +56,15 @@ int rdcoef(TxBlock b, int i)
     return coef[g];
 }
 #define NCOEF(b) ((b).ncoef)
-#define PUT_RES(row, col, v) \
+#ifdef PRED_PAR
+bool g_itx_pr;   // résidu joint : la prédiction est dans T[PR_BASE + y * w + x]
+#define CUR_PX(idx, row, col, w) (g_itx_pr ? T[PR_BASE + (row) * (w) + (col)] : int(uint(pix[idx])))
+#else
+#define CUR_PX(idx, row, col, w) int(uint(pix[idx]))
+#endif
+#define PUT_RES4(row, col, v) \
     pix[b.dst + (row) * b.stride + (col)] = uint16_t( \
-        uint(clamp(int(uint(pix[b.dst + (row) * b.stride + (col)])) + (v), 0, pc.bitdepth_max)))
+        uint(clamp(CUR_PX(b.dst + (row) * b.stride + (col), row, col, 4) + (v), 0, pc.bitdepth_max)))
 #else
 struct TxBlock {
     uint coef_off;   // position dans coef[] (disposition dav1d : coef[y + x*sh])
@@ -83,6 +89,7 @@ TxBlock load_block() { return blk[pc.block_base + WG_X]; }
 #define rdcoef(b, i) coef[int((b).coef_off) + (i)]
 #define NCOEF(b) (1 << 30)
 #define PUT_RES(row, col, v) res[int(b.res_off) + (row) * int(b.res_stride) + (col)] = (v)
+#define PUT_RES4(row, col, v) PUT_RES(row, col, v)
 #endif
 
 #ifndef HAVE_T
@@ -144,7 +151,7 @@ void put_all(TxBlock b, int lw, int n, int dcv, bool use_dc)
         for (int u = 0; u < 8; u++) {
             int i = i0 + u * 64;
             idx[u] = b.dst + (i >> (lw + 2)) * b.stride + (i & (w - 1));
-            cur[u] = i < n ? int(uint(pix[idx[u]])) : 0;
+            cur[u] = i < n ? CUR_PX(idx[u], i >> (lw + 2), i & (w - 1), w) : 0;
         }
         for (int u = 0; u < 8; u++) {
             int i = i0 + u * 64;
@@ -203,7 +210,7 @@ void main()
             dav1d_inv_wht4_1d_c(tid, 4);
         barrier();
         if (tid < 16)
-            PUT_RES(tid >> 2, tid & 3, T[tid]);
+            PUT_RES4(tid >> 2, tid & 3, T[tid]);
         return;
     }
 

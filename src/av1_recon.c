@@ -21,7 +21,6 @@
 #include "recon_fused_spv.h"
 #include "recon_inter_spv.h"
 #include "recon_fused_clk_spv.h"
-#include "recon_fused_clknc_spv.h"
 
 #define NSLOT 10
 
@@ -110,9 +109,7 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), 8, 72) ||
         vk_pipe_create(vk, &r->inter, recon_inter_spv, sizeof(recon_inter_spv), 8, 72) ||
         (getenv("AV1GPU_CLOCK") && vk->has_clock &&
-         (r->clk = 1, getenv("AV1GPU_CLOCK_NC") ?
-              vk_pipe_create(vk, &r->fusedclk, recon_fused_clknc_spv, sizeof(recon_fused_clknc_spv), 9, 72) :
-              vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), 9, 72)))) {
+         (r->clk = 1, vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), 9, 72)))) {
         free(r);
         return NULL;
     }
@@ -441,7 +438,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             const Av1Op *q = &ops[qi];
             if ((q->kind == AV1_OP_INTRA || q->kind == AV1_OP_CFL_PRED || q->kind == AV1_OP_PAL) &&
                 cls[qi] == 0 && partner[qi] < 0 &&
-                q->x == o->x && q->y == o->y && q->w == o->w && q->h == o->h) {
+                q->x == o->x && q->y == o->y && q->w == o->w && q->h == o->h &&
+                o->w * o->h <= 1024) {   /* prédiction gardée dans T[3072..4095] du workgroup */
                 level[i] = level[qi];
                 cls[i] = 4;
                 partner[i] = qi;

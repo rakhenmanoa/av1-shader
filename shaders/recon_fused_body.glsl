@@ -20,11 +20,7 @@ layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
-#ifdef PIX_NC   // mesure seulement : pixels sans « coherent »
 layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
-#else
-layout(std430, set = 0, binding = 2) coherent buffer Pix { uint16_t pix[]; };   // prédiction puis résidu dans le même workgroup
-#endif
 layout(std430, set = 0, binding = 3) readonly buffer Pool { int pool[]; };
 layout(std430, set = 0, binding = 4) buffer MaskBuf { int maskbuf[]; };
 layout(std430, set = 0, binding = 5) readonly buffer Ext { int extv[]; };
@@ -165,6 +161,7 @@ void main()
             pc_itx = ItxPC(fpc.bitdepth_max, uint(rpos), fpc.poff0, fpc.poff1, fpc.poff2,
                            fpc.pst0, fpc.pst1, fpc.pst2, fpc.coef16, fpc.compact);
             fz_wg = 0u;
+            g_itx_pr = true;
 #ifdef FZ_CLOCK
             const uint c2 = clk_now();
 #endif
@@ -190,6 +187,7 @@ void main()
         pc_itx = ItxPC(fpc.bitdepth_max, fpc.res_base, fpc.poff0, fpc.poff1, fpc.poff2,
                        fpc.pst0, fpc.pst1, fpc.pst2, fpc.coef16, fpc.compact);
         fz_wg = wg;
+        g_itx_pr = false;
 #ifdef FZ_CLOCK
         const int ro = int(fpc.res_base + wg) * 16;
         const uint rb = clk_bucket(opv[ro + 4], opv[ro + 5]);

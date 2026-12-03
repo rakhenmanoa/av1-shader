@@ -39,8 +39,28 @@ int g_ac;                  // AC de CFL
 int g_pal, g_pidx;         // palette : couleurs et indices dans pool[]
 int g_ysrc, g_ystride;     // CFL : luma
 
+#ifdef PRED_PAR
+// Prédiction suivie d'un résidu joint (même workgroup) : gardée dans T[PR_BASE..]
+// (blocs de 1024 pixels au plus) au lieu d'être écrite puis relue dans l'image ;
+// le résidu y lit la prédiction et écrit le pixel final une seule fois.
+#define PR_BASE 3072
+bool g_pr;
+int g_pw;
+void ipred_put(int x, int y, int v)
+{
+    if (g_pr) T[PR_BASE + y * g_pw + x] = v;
+    else pix[g_dst + y * g_stride + x] = uint16_t(uint(v));
+}
+int ipred_get(int x, int y)
+{
+    return g_pr ? T[PR_BASE + y * g_pw + x] : int(uint(pix[g_dst + y * g_stride + x]));
+}
+#define IPRED_PUT(x, y, v)  ipred_put(x, y, v)
+#define IPRED_GET(x, y)     ipred_get(x, y)
+#else
 #define IPRED_PUT(x, y, v)  pix[g_dst + (y) * g_stride + (x)] = uint16_t( uint(v))
 #define IPRED_GET(x, y)     int(uint(pix[g_dst + (y) * g_stride + (x)]))
+#endif
 #define PAL_COLOR(i)        pool[g_pal + (i)]
 #define PAL_IDX_BYTE(i)     pool[g_pidx + (i)]
 #define CFL_Y(x, y)         int(uint(pix[g_ysrc + (y) * g_ystride + (x)]))
@@ -159,6 +179,10 @@ void main()
 #endif
     if (gi >= pc.count) return;
     int o = int(pc.base + gi) * 16;
+#ifdef PRED_PAR
+    g_pr = opv[o + 15] >= 0;
+    g_pw = opv[o + 4];
+#endif
     int kind = opv[o], plane = opv[o + 1];
     int x = opv[o + 2], y = opv[o + 3], w = opv[o + 4], h = opv[o + 5];
     int mode = opv[o + 6], angle = opv[o + 7], a = opv[o + 8], b = opv[o + 9];
