@@ -1,17 +1,16 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
 /* av1gpu — copie d'un plan de la trame finale (pas aligné) vers un emplacement
- * de l'atlas de références (plan serré, un pixel sur 16 bits) */
+ * de l'atlas de références (plan serré, un pixel sur 16 bits). Grille 2D :
+ * x = colonne, lignes réparties entre les workgroups de y (pas de division). */
 layout(local_size_x = 256) in;
 layout(std430, set = 0, binding = 0) readonly buffer In { uint16_t inp[]; };
 layout(std430, set = 0, binding = 1) buffer Out { uint16_t outp[]; };
 layout(push_constant) uniform PC { int src_off, src_st, dst_off, dst_st, w, h; } pc;
 void main()
 {
-    uint stride = gl_NumWorkGroups.x * 256u;
-    uint n = uint(pc.w * pc.h);
-    for (uint i = gl_GlobalInvocationID.x; i < n; i += stride) {
-        int x = int(i) % pc.w, y = int(i) / pc.w;
-        outp[pc.dst_off + y * pc.dst_st + x] = uint16_t( uint(inp[pc.src_off + y * pc.src_st + x]));
-    }
+    int x = int(gl_GlobalInvocationID.x);
+    if (x >= pc.w) return;
+    for (int y = int(gl_WorkGroupID.y); y < pc.h; y += int(gl_NumWorkGroups.y))
+        outp[pc.dst_off + y * pc.dst_st + x] = inp[pc.src_off + y * pc.src_st + x];
 }

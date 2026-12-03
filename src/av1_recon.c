@@ -843,7 +843,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     for (int p = 0; p < r->nplanes; p++) {
         const int cw = (int)tpcw[p], ch = p ? (fh + ssv) >> ssv : fh;
         pcs[ns] = (PC){ { r->poff[p], r->pst[p], (int32_t)(cur_slot * refsz + tpoff[p]), cw, cw, ch } };
-        steps[ns] = (VkStep){ &r->refcopy, NULL, 1024, 1, 1 };
+        steps[ns] = (VkStep){ &r->refcopy, NULL, (uint32_t)(cw + 255) / 256, (uint32_t)(ch < 512 ? ch : 512), 1 };
+        steps[ns].nobar = p > 0;   /* plans indépendants */
         ns++;
     }
     if (r->want_out8) {

@@ -26,9 +26,9 @@
 
 #ifdef PRED_PAR
 // une opération par workgroup : bords construits une fois, à plusieurs, dans la
-// mémoire partagée T du workgroup (E en T[0..256], OUTB en T[256..384])
+// mémoire partagée T du workgroup (E en T[0..256], OUTB en T[288..416])
 #define E T
-#define IP_OB 256
+#define IP_OB 288   // E occupe T[0..256] (257 entrées) : OUTB juste après
 #define IP_SYNC() barrier()
 #else
 int E[257];      // bords d'entrée
