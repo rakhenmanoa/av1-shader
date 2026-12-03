@@ -92,6 +92,7 @@ shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx 
 #endif
 
 #include "itx_1d.glsl"
+#include "itx_split.glsl"
 
 //                            4x4 8x8 16  32  64 4x8 8x4 8x16 16x8 16x32 32x16 32x64 64x32 4x16 16x4 8x32 32x8 16x64 64x16
 const int TX_LW[19]    = int[](0,  1,  2,  3,  4,  0,  1,  1,   2,   2,    3,    3,    4,    0,   2,   1,   3,   2,    4);
@@ -181,29 +182,73 @@ void main()
     }
     int row_max = ~row_min, col_max = ~col_min;
 
+    // DCT de 32 ou 64 points : deux invocations par ligne (moitiés paire et
+    // impaire) quand il y a assez d'invocations ; sinon une par ligne
+    bool split_r = H_TYPE[txtp] == 0 && lw >= 3 && sh * 2 <= 64;
+    bool split_c = V_TYPE[txtp] == 0 && lh >= 3 && w * 2 <= 64;
+
     // Passe 1 : lignes (transformée horizontale)
-    if (tid < sh) {
-        int base = tid * w;
-        for (int x = 0; x < w; x++) {
-            int v = 0;
-            if (x < sw) {
-                v = rdcoef(b, tid + x * sh);
-                if (rect2) v = (v * 181 + 128) >> 8;
+    if (split_r) {
+        int r = tid >> 1, hf = tid & 1;
+        bool act = r < sh;
+        int base = r * w;
+        if (act)
+            for (int x = hf; x < w; x += 2) {
+                int v = 0;
+                if (x < sw) {
+                    v = rdcoef(b, r + x * sh);
+                    if (rect2) v = (v * 181 + 128) >> 8;
+                }
+                T[base + x] = v;
             }
-            T[base + x] = v;
+        for (int rr = sh + tid; rr < h; rr += 64)
+            for (int x = 0; x < w; x++) T[rr * w + x] = 0;
+        barrier();
+        if (act) dct_half(lw, hf, base, 1, row_min, row_max);
+        barrier();
+        if (act) dct_combine_read(base, 1, w, hf);
+        barrier();
+        if (act) {
+            dct_combine_write(base, 1, w, hf, row_min, row_max);
         }
-        run1d(lw, H_TYPE[txtp], base, 1, row_min, row_max);
-        for (int x = 0; x < w; x++)
-            T[base + x] = clamp((T[base + x] + rnd) >> shift, col_min, col_max);
-    } else if (tid < h) {
-        for (int x = 0; x < w; x++)
-            T[tid * w + x] = 0;
+        barrier();
+        if (act)
+            for (int x = hf; x < w; x += 2)
+                T[base + x] = clamp((T[base + x] + rnd) >> shift, col_min, col_max);
+    } else {
+        if (tid < sh) {
+            int base = tid * w;
+            for (int x = 0; x < w; x++) {
+                int v = 0;
+                if (x < sw) {
+                    v = rdcoef(b, tid + x * sh);
+                    if (rect2) v = (v * 181 + 128) >> 8;
+                }
+                T[base + x] = v;
+            }
+            run1d(lw, H_TYPE[txtp], base, 1, row_min, row_max);
+            for (int x = 0; x < w; x++)
+                T[base + x] = clamp((T[base + x] + rnd) >> shift, col_min, col_max);
+        } else if (tid < h) {
+            for (int x = 0; x < w; x++)
+                T[tid * w + x] = 0;
+        }
     }
     barrier();
 
     // Passe 2 : colonnes (transformée verticale)
-    if (tid < w)
-        run1d(lh, V_TYPE[txtp], tid, w, col_min, col_max);
+    if (split_c) {
+        int col = tid >> 1, hf = tid & 1;
+        bool act = col < w;
+        if (act) dct_half(lh, hf, col, w, col_min, col_max);
+        barrier();
+        if (act) dct_combine_read(col, w, h, hf);
+        barrier();
+        if (act) dct_combine_write(col, w, h, hf, col_min, col_max);
+    } else {
+        if (tid < w)
+            run1d(lh, V_TYPE[txtp], tid, w, col_min, col_max);
+    }
     barrier();
 
     for (int i = tid; i < w * h; i += 64)

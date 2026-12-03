@@ -24,7 +24,7 @@ foreach(s ${SHADERS})
             ${CMAKE_SOURCE_DIR}/shaders/ipred_tables.glsl ${CMAKE_SOURCE_DIR}/shaders/mc_tables.glsl
             ${CMAKE_SOURCE_DIR}/shaders/recon_pred_body.glsl ${CMAKE_SOURCE_DIR}/shaders/recon_mc_body.glsl
             ${CMAKE_SOURCE_DIR}/shaders/recon_comp_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl
-            ${CMAKE_SOURCE_DIR}/shaders/recon_fused_body.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/recon_fused_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_split.glsl
     COMMENT "Compilation du shader ${s}.comp")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
@@ -35,7 +35,7 @@ add_custom_command(
   OUTPUT ${out}
   COMMAND ${GLSLANG} -V --target-env vulkan1.1 -DRECON=1 --vn recon_resid_spv
           -o ${out} ${CMAKE_SOURCE_DIR}/shaders/itx.comp
-  DEPENDS ${CMAKE_SOURCE_DIR}/shaders/itx.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl
+  DEPENDS ${CMAKE_SOURCE_DIR}/shaders/itx.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_split.glsl
   COMMENT "Compilation du shader itx.comp (reconstruction)")
 list(APPEND SPV_HEADERS ${out})
 # Variantes du banc de vitesse msac : CDF en mémoire globale (g) / partagée (s)
