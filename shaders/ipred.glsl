@@ -24,8 +24,21 @@
 
 #define TL 128
 
+#ifdef PRED_PAR
+// une opération par workgroup : bords construits une fois, à plusieurs, dans la
+// mémoire partagée T du workgroup (E en T[0..256], OUTB en T[256..384])
+#define E T
+#define IP_OB 256
+#define IP_SYNC() barrier()
+#else
 int E[257];      // bords d'entrée
 int OUTB[129];   // bords filtrés / suréchantillonnés (z1, z2, z3)
+#define IP_OB 0
+#define IP_SYNC()
+#endif
+#ifdef PRED_PAR
+#define OUTB T
+#endif
 int ipred_bdmax;
 // Répartition des lignes entre invocations (mode « une opération par workgroup ») :
 // l'invocation traite les lignes IP_R0, IP_R0 + IP_RS... (0 et 1 : bloc entier)
@@ -197,21 +210,21 @@ int get_filter_strength(int wh, int angle, bool is_sm)
 
 const int EDGE_KERNEL[15] = int[](0, 4, 8, 4, 0,  0, 5, 6, 5, 0,  2, 4, 4, 4, 2);
 
-// out = OUTB[out_off + i], in = E[in_base + clamp(i, from, to - 1)]
+// out = OUTB[IP_OB + out_off + i], in = E[in_base + clamp(i, from, to - 1)]
 void filter_edge(int out_off, int sz, int lim_from, int lim_to,
                  int in_base, int from, int to, int strength)
 {
-    int i = 0;
-    for (; i < min(sz, lim_from); i++)
-        OUTB[out_off + i] = E[in_base + clamp(i, from, to - 1)];
-    for (; i < min(lim_to, sz); i++) {
-        int s = 0;
-        for (int j = 0; j < 5; j++)
-            s += E[in_base + clamp(i - 2 + j, from, to - 1)] * EDGE_KERNEL[(strength - 1) * 5 + j];
-        OUTB[out_off + i] = (s + 8) >> 4;
+    for (int i = IP_R0; i < sz; i += IP_RS) {
+        if (i >= lim_from && i < lim_to) {
+            int s = 0;
+            for (int j = 0; j < 5; j++)
+                s += E[in_base + clamp(i - 2 + j, from, to - 1)] * EDGE_KERNEL[(strength - 1) * 5 + j];
+            OUTB[IP_OB + out_off + i] = (s + 8) >> 4;
+        } else {
+            OUTB[IP_OB + out_off + i] = E[in_base + clamp(i, from, to - 1)];
+        }
     }
-    for (; i < sz; i++)
-        OUTB[out_off + i] = E[in_base + clamp(i, from, to - 1)];
+    IP_SYNC();
 }
 
 bool get_upsample(int wh, int angle, bool is_sm)
@@ -221,16 +234,17 @@ bool get_upsample(int wh, int angle, bool is_sm)
 
 void upsample_edge(int out_off, int hsz, int in_base, int from, int to)
 {
-    int i;
-    for (i = 0; i < hsz - 1; i++) {
-        OUTB[out_off + i * 2] = E[in_base + clamp(i, from, to - 1)];
-        int s = -E[in_base + clamp(i - 1, from, to - 1)]
-              + 9 * E[in_base + clamp(i, from, to - 1)]
-              + 9 * E[in_base + clamp(i + 1, from, to - 1)]
-              -     E[in_base + clamp(i + 2, from, to - 1)];
-        OUTB[out_off + i * 2 + 1] = clip_px((s + 8) >> 4);
+    for (int i = IP_R0; i < hsz; i += IP_RS) {
+        OUTB[IP_OB + out_off + i * 2] = E[in_base + clamp(i, from, to - 1)];
+        if (i < hsz - 1) {
+            int s = -E[in_base + clamp(i - 1, from, to - 1)]
+                  + 9 * E[in_base + clamp(i, from, to - 1)]
+                  + 9 * E[in_base + clamp(i + 1, from, to - 1)]
+                  -     E[in_base + clamp(i + 2, from, to - 1)];
+            OUTB[IP_OB + out_off + i * 2 + 1] = clip_px((s + 8) >> 4);
+        }
     }
-    OUTB[out_off + i * 2] = E[in_base + clamp(i, from, to - 1)];
+    IP_SYNC();
 }
 
 void ipred_z1(int w, int h, int angle)
@@ -265,11 +279,11 @@ void ipred_z1(int w, int h, int angle)
         int base = xpos >> 6;
         for (int x = 0; x < w; x++, base += base_inc) {
             if (base < max_base_x) {
-                int t0 = use_out ? OUTB[base] : E[TL + 1 + base];
-                int t1 = use_out ? OUTB[base + 1] : E[TL + 1 + base + 1];
+                int t0 = use_out ? OUTB[IP_OB + base] : E[TL + 1 + base];
+                int t1 = use_out ? OUTB[IP_OB + base + 1] : E[TL + 1 + base + 1];
                 IPRED_PUT(x, y, (t0 * (64 - frac) + t1 * frac + 32) >> 6);
             } else {
-                int v = use_out ? OUTB[max_base_x] : E[TL + 1 + max_base_x];
+                int v = use_out ? OUTB[IP_OB + max_base_x] : E[TL + 1 + max_base_x];
                 for (; x < w; x++) IPRED_PUT(x, y, v);
                 break;
             }
@@ -296,7 +310,7 @@ void ipred_z2(int w, int h, int angle, int max_width, int max_height)
         if (fs != 0)
             filter_edge(T2 + 1, w, 0, max_width, TL + 1, -1, w, fs);
         else
-            for (int i = 0; i < w; i++) OUTB[T2 + 1 + i] = E[TL + 1 + i];
+            for (int i = IP_R0; i < w; i += IP_RS) OUTB[IP_OB + T2 + 1 + i] = E[TL + 1 + i];
     }
     if (ups_left) {
         upsample_edge(T2 - h * 2, h + 1, TL - h, 0, h + 1);
@@ -306,12 +320,13 @@ void ipred_z2(int w, int h, int angle, int max_width, int max_height)
         if (fs != 0)
             filter_edge(T2 - h, h, h - max_height, h, TL - h, 0, h + 1, fs);
         else
-            for (int i = 0; i < h; i++) OUTB[T2 - h + i] = E[TL - h + i];
+            for (int i = IP_R0; i < h; i += IP_RS) OUTB[IP_OB + T2 - h + i] = E[TL - h + i];
     }
-    OUTB[T2] = E[TL];
+    if (IP_R0 == 0) OUTB[IP_OB + T2] = E[TL];
+    IP_SYNC();
 
     int base_inc_x = ups_above ? 2 : 1;
-    int L = T2 - (ups_left ? 2 : 1);  // left[k] de dav1d = OUTB[L + k]
+    int L = T2 - (ups_left ? 2 : 1);  // left[k] de dav1d = OUTB[IP_OB + L + k]
     for (int y = IP_R0; y < h; y += IP_RS) {
         int xpos = ((ups_above ? 2 : 1) << 6) - dx * (y + 1);
         int base_x = xpos >> 6;
@@ -320,11 +335,11 @@ void ipred_z2(int w, int h, int angle, int max_width, int max_height)
         for (int x = 0; x < w; x++, base_x += base_inc_x, ypos -= dy) {
             int v;
             if (base_x >= 0) {
-                v = OUTB[T2 + base_x] * (64 - frac_x) + OUTB[T2 + base_x + 1] * frac_x;
+                v = OUTB[IP_OB + T2 + base_x] * (64 - frac_x) + OUTB[IP_OB + T2 + base_x + 1] * frac_x;
             } else {
                 int base_y = ypos >> 6;
                 int frac_y = ypos & 0x3E;
-                v = OUTB[L - base_y] * (64 - frac_y) + OUTB[L - (base_y + 1)] * frac_y;
+                v = OUTB[IP_OB + L - base_y] * (64 - frac_y) + OUTB[IP_OB + L - (base_y + 1)] * frac_y;
             }
             IPRED_PUT(x, y, (v + 32) >> 6);
         }
@@ -338,7 +353,7 @@ void ipred_z3(int w, int h, int angle)
     angle &= 511;
     int dy = DR_INTRA_DERIVATIVE[(270 - angle) >> 1];
     bool use_out;
-    int lbase;       // left[k] de dav1d = use_out ? OUTB[lbase + k] : E[lbase + k]
+    int lbase;       // left[k] de dav1d = use_out ? OUTB[IP_OB + lbase + k] : E[lbase + k]
     int max_base_y;
     bool ups = edge_filter && get_upsample(w + h, angle - 180, is_sm);
     if (ups) {
@@ -367,11 +382,11 @@ void ipred_z3(int w, int h, int angle)
         int base = ypos >> 6;
         for (int y = 0; y < h; y++, base += base_inc) {
             if (base < max_base_y) {
-                int l0 = use_out ? OUTB[lbase - base] : E[lbase - base];
-                int l1 = use_out ? OUTB[lbase - (base + 1)] : E[lbase - (base + 1)];
+                int l0 = use_out ? OUTB[IP_OB + lbase - base] : E[lbase - base];
+                int l1 = use_out ? OUTB[IP_OB + lbase - (base + 1)] : E[lbase - (base + 1)];
                 IPRED_PUT(x, y, (l0 * (64 - frac) + l1 * frac + 32) >> 6);
             } else {
-                int v = use_out ? OUTB[lbase - max_base_y] : E[lbase - max_base_y];
+                int v = use_out ? OUTB[IP_OB + lbase - max_base_y] : E[lbase - max_base_y];
                 for (; y < h; y++) IPRED_PUT(x, y, v);
                 break;
             }

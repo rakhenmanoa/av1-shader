@@ -70,30 +70,34 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
         int sz = th << 2;
         if (hl) {
             int px_have = min(sz, (h4 - y4) << 2);
-            for (int i = 0; i < px_have; i++)
+            for (int i = IP_R0; i < px_have; i += IP_RS)
                 E[TL - 1 - i] = int(uint(pix[dst + stride * i - 1]));
+            IP_SYNC();
             if (px_have < sz) {
                 int v = E[TL - px_have];
-                for (int i = px_have; i < sz; i++) E[TL - 1 - i] = v;
+                for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL - 1 - i] = v;
             }
         } else {
             int v = ht ? int(uint(pix[dtop])) : hmid + 1;
-            for (int i = 0; i < sz; i++) E[TL - 1 - i] = v;
+            for (int i = IP_R0; i < sz; i += IP_RS) E[TL - 1 - i] = v;
         }
+        IP_SYNC();
         if (need_bl) {
             bool hbl = (!hl || y4 + th >= h4) ? false : bl;
             if (hbl) {
                 int px_have = min(sz, (h4 - y4 - th) << 2);
-                for (int i = 0; i < px_have; i++)
+                for (int i = IP_R0; i < px_have; i += IP_RS)
                     E[TL - sz - 1 - i] = int(uint(pix[dst + (sz + i) * stride - 1]));
+                IP_SYNC();
                 if (px_have < sz) {
                     int v = E[TL - sz - px_have];
-                    for (int i = px_have; i < sz; i++) E[TL - sz - 1 - i] = v;
+                    for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL - sz - 1 - i] = v;
                 }
             } else {
                 int v = E[TL - sz];
-                for (int i = 0; i < sz; i++) E[TL - sz - 1 - i] = v;
+                for (int i = IP_R0; i < sz; i += IP_RS) E[TL - sz - 1 - i] = v;
             }
+            IP_SYNC();
         }
     }
 
@@ -101,38 +105,45 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
         int sz = tw << 2;
         if (ht) {
             int px_have = min(sz, (w4 - x4) << 2);
-            for (int i = 0; i < px_have; i++) E[TL + 1 + i] = int(uint(pix[dtop + i]));
+            for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + i] = int(uint(pix[dtop + i]));
+            IP_SYNC();
             if (px_have < sz) {
                 int v = E[TL + px_have];
-                for (int i = px_have; i < sz; i++) E[TL + 1 + i] = v;
+                for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL + 1 + i] = v;
             }
         } else {
             int v = hl ? int(uint(pix[dst - 1])) : hmid - 1;
-            for (int i = 0; i < sz; i++) E[TL + 1 + i] = v;
+            for (int i = IP_R0; i < sz; i += IP_RS) E[TL + 1 + i] = v;
         }
+        IP_SYNC();
         if (need_tr) {
             bool htr = (!ht || x4 + tw >= w4) ? false : tr;
             if (htr) {
                 int px_have = min(sz, (w4 - x4 - tw) << 2);
-                for (int i = 0; i < px_have; i++) E[TL + 1 + sz + i] = int(uint(pix[dtop + sz + i]));
+                for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + sz + i] = int(uint(pix[dtop + sz + i]));
+                IP_SYNC();
                 if (px_have < sz) {
                     int v = E[TL + sz + px_have];
-                    for (int i = px_have; i < sz; i++) E[TL + 1 + sz + i] = v;
+                    for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL + 1 + sz + i] = v;
                 }
             } else {
                 int v = E[TL + sz];
-                for (int i = 0; i < sz; i++) E[TL + 1 + sz + i] = v;
+                for (int i = IP_R0; i < sz; i += IP_RS) E[TL + 1 + sz + i] = v;
             }
+            IP_SYNC();
         }
     }
 
     if (need_tl) {
-        int c;
-        if (hl) c = ht ? int(uint(pix[dtop - 1])) : int(uint(pix[dst - 1]));
-        else    c = ht ? int(uint(pix[dtop])) : hmid;
-        E[TL] = c;
-        if (m == IP_Z2 && tw + th >= 6 && fe)
-            E[TL] = ((E[TL - 1] + E[TL + 1]) * 5 + E[TL] * 6 + 8) >> 4;
+        if (IP_R0 == 0) {
+            int c;
+            if (hl) c = ht ? int(uint(pix[dtop - 1])) : int(uint(pix[dst - 1]));
+            else    c = ht ? int(uint(pix[dtop])) : hmid;
+            if (m == IP_Z2 && tw + th >= 6 && fe)
+                c = ((E[TL - 1] + E[TL + 1]) * 5 + c * 6 + 8) >> 4;
+            E[TL] = c;
+        }
+        IP_SYNC();
     }
 }
 
