@@ -1,6 +1,32 @@
 # Optimisations : état et pistes restantes
 
-## Mesures de référence (2 décembre 2026)
+## Mesures du 3 décembre 2026 (après les optimisations GPU)
+
+Même PC (RTX 2060), décodage brut sans affichage, `-play -fast -t 4`.
+dav1d mesuré avec son outil (`dav1d --muxer null`).
+
+| Vidéo | dav1d 4 fils | dav1d tous cœurs | av1gpu (`-t 4`) |
+|---|---|---|---|
+| YouTube 4K60 (débit bas) | 184 images/s, 21,6 ms CPU | 203 images/s, 48,6 ms CPU | **192 images/s, 14 ms CPU** |
+| YouTube 1080p60 (2,7 Mbit/s) | 747 images/s, 5,2 ms CPU | 769 images/s, 8,6 ms CPU | **625 images/s, 3,2 ms CPU** |
+| `video1080.ivf` (débit élevé) | 148 images/s, 17,3 ms CPU | — | 141 images/s, 16,6 ms CPU |
+
+Évolution sur la journée (YouTube 4K) : 94 -> 116 -> 149 -> 164 -> 189 -> 192
+images/s ; temps GPU par image 7,7 -> 3,9 ms ; pilote NVIDIA 5 -> 1,5 ms.
+
+Ce qui limite maintenant :
+- 4K : le côté CPU (pont 3,7 ms/image sur un seul fil, planification 1,9 ms
+  sur le fil GPU) ; le GPU a de la marge.
+- 1080p léger : encore le GPU (1,1 ms/image, peu de travail par niveau).
+- `video1080.ivf` : la lecture entropique (une tuile, probabilités héritées).
+
+Outils de mesure ajoutés : `AV1GPU_GPROF=1` (temps GPU par étape, par largeur
+de niveau, envois et relectures), `AV1GPU_CLOCK=1` (horloge des shaders :
+cycles par opération et par taille de bloc, phases de la transformée inverse),
+`AV1GPU_DUMMY=1` (coût fixe d'un niveau), `AV1GPU_LVLSTAT=1` (composition des
+niveaux étroits) ; script `tests/verif_all.sh` (toutes les vidéos de test).
+
+## Mesures de référence (2 décembre 2026, avant les optimisations GPU)
 
 PC : Intel Core i7 (6 cœurs), RTX 2060, `video1080.ivf` (1080p, 60 images/s,
 1200 images, une seule tuile). dav1d 1.5.5 avec assembleur. Décodage brut, sans
@@ -102,4 +128,26 @@ coûte environ 600 µs.
 | Regrouper les images indépendantes dans les mêmes niveaux | **reportée** : seulement 4 à 5 % des images YouTube ne référencent pas la précédente ; 50 % sur `video1080.ivf`, mais là c'est la lecture entropique qui limite |
 | Joindre aussi la compensation de mouvement et ses résidus | à faire : un niveau de moins par image inter (une barrière, environ 25 µs) |
 | Lecture sans fenêtre : plus de relecture de l'image finale (`AV1GPU_READBACK=1` pour la forcer) | **fait** : 2,1 ms de PCIe par image en 4K ; 4K 116 -> 149 images/s, 1080p 400 -> 500 |
-| Filtres 2D de compensation de mouvement en deux passes : la passe horizontale est gardée en mémoire partagée au lieu d'être recalculée 8 fois (MC simple, warp, prédictions composées et leur masque) | **fait** |
+| Filtres 2D de compensation de mouvement en deux passes : la passe horizontale est gardée en mémoire partagée au lieu d'être recalculée 8 fois (MC simple, warp, prédictions composées et leur masque) | **fait** ; gain faible seul (-6 % sur le gros niveau) : le calcul n'était pas le facteur limitant |
+| MC et prédictions composées dans un pipeline léger (`recon_inter`, 8 Ko de mémoire partagée) lancé sans barrière à côté de `recon_fused` | **fait** : le shader fusionné réservait 16 Ko par workgroup, peu de workgroups résidents ; gros niveau inter 2,0 -> 1,4 ms en 4K (`AV1GPU_NOSPLIT=1` pour comparer) |
+| Bords de prédiction intra construits une fois, à plusieurs, en mémoire partagée | **fait** : petits niveaux 37 -> 30 µs |
+| Copies vectorisées (16 octets), copie vers l'atlas en grille 2D, plans sans barrière | **fait** |
+| Tri des arêtes de déblocage fait par le pont | **fait** |
+| Transformée inverse : DCT 32 et 64 sur deux invocations par ligne, lectures groupées | **fait** ; peu d'effet seul |
+| Transformée inverse : lignes de pas w + 1 (plus de conflits de bancs en mémoire partagée) | **fait** : passe des lignes d'un 32x32 12 500 -> 3 900 cycles |
+| Plus de `coherent` sur l'image : la prédiction d'un bloc joint reste en mémoire partagée | **fait** : écriture des pixels 32x32 7 300 -> 2 700 cycles ; GPU 4K 4,5 -> 3,9 ms/image |
+
+Leçons de mesure : trois hypothèses fausses avant la bonne (calcul de la MC,
+parallélisme de la transformée, lectures mémoire) ; c'est l'horloge des
+shaders, phase par phase, qui a montré les conflits de bancs puis le coût de
+`coherent`. Un bug de chevauchement en mémoire partagée (E/OUTB) a été trouvé
+grâce à `hd_filt.ivf` : toujours vérifier toutes les vidéos.
+
+## Pistes restantes côté CPU (4K)
+
+| Piste | Gain estimé |
+|---|---|
+| Pont parallèle (plusieurs images à la fois) : le pont est maintenant presque saturé en 4K (3,7 ms/image) | jusqu'à ~1,5 ms/image en 4K |
+| Alléger l'enregistrement des filtres dans le pont (1,7 ms/image en 4K) | 0,5 à 1 ms |
+| Planification : calcul des niveaux et tri dans le pont plutôt que sur le fil GPU (1,9 ms/image en 4K) | jusqu'à 1 ms sur le fil GPU |
+| Joindre la compensation de mouvement et ses résidus | ~0,1 ms GPU |
