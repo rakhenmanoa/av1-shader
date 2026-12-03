@@ -44,7 +44,7 @@ struct Av1Recon {
     VkCtx *vk;
     VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8, fused, inter, fusedclk;
     int clk;                    /* mesure AV1GPU_CLOCK : cycles par phase (shader fusionné avec horloge) */
-    double clk_acc[40]; long clk_frames;
+    double clk_acc[64]; long clk_frames;
     int split_inter;            /* MC et composées dans recon_inter (pipeline léger) */
     int fuse;                   /* un dispatch par niveau (recon_fused) */
     int want_out8, keep_full;
@@ -291,7 +291,7 @@ double av1_recon_sync(Av1Recon *r)
 }
 
 /* mesure AV1GPU_CLOCK : sommes (unités de 16 cycles) et nombre de trames ; 0 si inactive */
-long av1_recon_clock(const Av1Recon *r, double out[40])
+long av1_recon_clock(const Av1Recon *r, double out[64])
 {
     if (!r->clk) return 0;
     memcpy(out, r->clk_acc, sizeof(r->clk_acc));
@@ -365,7 +365,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     r->F = &r->fs[myslot];
     if (r->clk && r->F->bdbg.map && r->F->clk_pending) {   /* mesure de la trame précédente de cet emplacement */
         const uint32_t *d = r->F->bdbg.map;
-        for (int i = 0; i < 40; i++) r->clk_acc[i] += d[i];
+        for (int i = 0; i < 64; i++) r->clk_acc[i] += d[i];
         r->clk_frames++;
         r->F->clk_pending = 0;
     }

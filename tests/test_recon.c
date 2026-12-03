@@ -621,7 +621,7 @@ int main(int argc, char **argv)
       if (n_seen) printf("Trames sans référence à la précédente : %.1f %%, jamais référencées : %.1f %%\n", 100.0 * n_indep / n_seen, 100.0 * n_nonref / n_seen);
     }
     {   /* mesure AV1GPU_CLOCK : cycles GPU par opération, par phase et taille de bloc */
-        double ck[40];
+        double ck[64];
         const long nf = c.rec ? av1_recon_clock(c.rec, ck) : 0;
         if (nf) {
             static const char *tn[5] = { "4x4", "8x8", "16x16", "32x32", "64x64" };
@@ -631,6 +631,13 @@ int main(int argc, char **argv)
                 printf("  %-6s prédiction %.0f (%.1f/trame)", tn[b], ck[b * 4 + 2] ? 16 * ck[b * 4] / ck[b * 4 + 2] : 0, ck[b * 4 + 2] / nf);
                 printf(", résidu joint %.0f (%.1f/trame)", ck[b * 4 + 3] ? 16 * ck[b * 4 + 1] / ck[b * 4 + 3] : 0, ck[b * 4 + 3] / nf);
                 printf(", résidu seul %.0f (%.1f/trame)\n", ck[21 + b * 2] ? 16 * ck[20 + b * 2] / ck[21 + b * 2] : 0, ck[21 + b * 2] / nf);
+            }
+            for (int k = 0; k < 2; k++) {   /* phases de l'itx, tous résidus 32x32 / 64x64 confondus */
+                const double n = ck[(3 + k) * 4 + 3] + ck[21 + (3 + k) * 2];
+                if (!n) continue;
+                printf("  phases résidu %s (cycles) : préparation %.0f, coefficients %.0f, lignes %.0f, colonnes %.0f, pixels %.0f\n",
+                       k ? "64x64" : "32x32", 16 * ck[40 + k * 8] / n, 16 * ck[41 + k * 8] / n, 16 * ck[42 + k * 8] / n,
+                       16 * ck[43 + k * 8] / n, 16 * ck[44 + k * 8] / n);
             }
         }
     }

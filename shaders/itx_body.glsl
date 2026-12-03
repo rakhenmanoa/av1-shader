@@ -162,8 +162,27 @@ void put_all(TxBlock b, int lw, int n, int dcv, bool use_dc)
     }
 }
 
+#ifdef FZ_CLOCK
+// phases de l'itx pour les blocs 32x32 (cases 40..44) et 64x64 (48..52), en unités de 16 cycles
+uint itx_ck;
+void itx_mark(int bk, int ph)
+{
+    barrier();
+    uint t = clk_now();
+    if (bk >= 0 && ph > 0 && gl_LocalInvocationID.x == 0u) atomicAdd(dbg[40 + bk * 8 + ph - 1], (t - itx_ck) >> 4);
+    itx_ck = t;
+}
+#define ITX_MARK(ph) itx_mark(ckb, ph)
+#else
+#define ITX_MARK(ph)
+#endif
+
 void main()
 {
+#ifdef FZ_CLOCK
+    int ckb = -1;
+#endif
+    ITX_MARK(0);
     TxBlock b = load_block();
     int tid  = int(gl_LocalInvocationID.x);
     int tx   = int(b.tx);
@@ -216,6 +235,10 @@ void main()
 
     // DCT de 32 ou 64 points : deux invocations par ligne (moitiés paire et
     // impaire) quand il y a assez d'invocations ; sinon une par ligne
+#ifdef FZ_CLOCK
+    ckb = w * h == 1024 ? 0 : w * h == 4096 ? 1 : -1;
+#endif
+    ITX_MARK(1);   // lecture de l'opération, préparation
     bool split_r = H_TYPE[txtp] == 0 && lw >= 3 && sh * 2 <= 64;
     bool split_c = V_TYPE[txtp] == 0 && lh >= 3 && w * 2 <= 64;
 
@@ -239,6 +262,7 @@ void main()
         }
     }
     barrier();
+    ITX_MARK(2);   // mise à zéro et lecture des coefficients
 
     // Passe 1 : lignes (transformée horizontale)
     if (split_r) {
@@ -266,6 +290,7 @@ void main()
         }
     }
     barrier();
+    ITX_MARK(3);   // lignes
 
     // Passe 2 : colonnes (transformée verticale)
     if (split_c) {
@@ -282,5 +307,7 @@ void main()
     }
     barrier();
 
+    ITX_MARK(4);   // colonnes
     put_all(b, lw, w * h, 0, false);
+    ITX_MARK(5);   // écriture des pixels
 }
