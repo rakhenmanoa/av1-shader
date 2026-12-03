@@ -669,13 +669,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         int32_t *lo = r->F->blf.map;
         memcpy(lo, fr->lf, 64 * 4);
         lo += 64;
-        for (int pass = 0; pass < 2; pass++)
-            for (int i = 0; i < fr->n_lf; i++)
-                if ((fr->lf[64 + 8 * i + 2] & 1) == pass) {
-                    memcpy(lo, &fr->lf[64 + 8 * i], 32);
-                    lo += 8;
-                    if (!pass) nlf0++;
-                }
+        memcpy(lo, &fr->lf[64], (size_t)fr->n_lf * 32);   /* déjà triés par le pont */
+        nlf0 = (uint32_t)fr->n_lf0;
         memcpy(r->F->blev.map, fr->lflev, fr->n_lflev);
     }
     if (fr->n_cdef) memcpy(r->F->bcdef.map, fr->cdef, (size_t)fr->n_cdef * 32);

@@ -132,6 +132,7 @@ typedef struct Av1P1Frame {
                                  4 pixels), 8 entiers : x, y, dir|uv<<1|plan<<2, masques 0..2,
                                  position (octets) dans les niveaux, pas des niveaux (en paires) */
     const int32_t *lf;        /* 64 entiers de seuils (E | I << 8 par niveau), puis les enregistrements */
+    int n_lf0;                /* les n_lf0 premiers enregistrements sont les arêtes verticales (passe 0) */
     const uint8_t *lflev;     /* copie des niveaux de déblocage de dav1d (f->lf.level[0]) */
     size_t n_lflev;           /* en octets */
     long unsup_kind[8];       /* par cause : 0 autre, 1 blend (inter-intra), 2 OBMC, 3 warp, 4 échelle, 5 intra dans un tampon */

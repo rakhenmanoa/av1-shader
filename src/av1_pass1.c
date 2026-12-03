@@ -69,6 +69,7 @@ typedef struct Bridge {
     uint32_t cstride[3];
     int bps_shift;
     size_t lvb_cap;
+    void *lfs; size_t lfs_cap;   /* tri des enregistrements de déblocage */
     int32_t *lre;
     size_t lre_n, lre_cap;
     int32_t *cdefe;
@@ -1287,6 +1288,19 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr.cdef = br->cdefe;
     br->fr.n_lf = br->lfe_n ? (int)((br->lfe_n - 64) / 8) : 0;
     br->fr.lf = br->lfe;
+    br->fr.n_lf0 = 0;
+    if (br->fr.n_lf) {   /* arêtes verticales d'abord, puis horizontales (ordre stable), pour le GPU */
+        int32_t *rec = br->lfe + 64;
+        br->lfs = grow(br->lfs, &br->lfs_cap, (size_t)br->fr.n_lf * 8, 4);
+        size_t nv = 0, nhz = 0;
+        for (int i = 0; i < br->fr.n_lf; i++) {
+            const int32_t *e = rec + 8 * i;
+            if (e[2] & 1) memcpy((int32_t *)br->lfs + 8 * nhz++, e, 32);
+            else { if (nv != (size_t)i) memmove(rec + 8 * nv, e, 32); nv++; }
+        }
+        memcpy(rec + 8 * nv, br->lfs, nhz * 32);
+        br->fr.n_lf0 = (int)nv;
+    }
     br->fr.lflev = NULL;
     br->fr.n_lflev = 0;
     if (br->fr.n_lf) {             /* niveaux copiés : dav1d les réutilise pour la trame suivante */
