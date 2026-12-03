@@ -20,7 +20,11 @@ layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
+#ifdef PIX_NC   // mesure seulement : pixels sans « coherent »
+layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
+#else
 layout(std430, set = 0, binding = 2) coherent buffer Pix { uint16_t pix[]; };   // prédiction puis résidu dans le même workgroup
+#endif
 layout(std430, set = 0, binding = 3) readonly buffer Pool { int pool[]; };
 layout(std430, set = 0, binding = 4) buffer MaskBuf { int maskbuf[]; };
 layout(std430, set = 0, binding = 5) readonly buffer Ext { int extv[]; };

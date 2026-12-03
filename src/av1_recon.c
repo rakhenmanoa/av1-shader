@@ -21,6 +21,7 @@
 #include "recon_fused_spv.h"
 #include "recon_inter_spv.h"
 #include "recon_fused_clk_spv.h"
+#include "recon_fused_clknc_spv.h"
 
 #define NSLOT 10
 
@@ -109,7 +110,9 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), 8, 72) ||
         vk_pipe_create(vk, &r->inter, recon_inter_spv, sizeof(recon_inter_spv), 8, 72) ||
         (getenv("AV1GPU_CLOCK") && vk->has_clock &&
-         (r->clk = 1, vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), 9, 72)))) {
+         (r->clk = 1, getenv("AV1GPU_CLOCK_NC") ?
+              vk_pipe_create(vk, &r->fusedclk, recon_fused_clknc_spv, sizeof(recon_fused_clknc_spv), 9, 72) :
+              vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), 9, 72)))) {
         free(r);
         return NULL;
     }
