@@ -85,7 +85,10 @@ TxBlock load_block() { return blk[pc.block_base + WG_X]; }
 
 #ifndef HAVE_T
 #define HAVE_T
-shared int T[64 * 64];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#ifndef TSIZE
+#define TSIZE 4096
+#endif
+shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
 #endif
 
 #include "itx_1d.glsl"

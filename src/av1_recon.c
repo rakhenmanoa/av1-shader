@@ -19,6 +19,7 @@
 #include "recon_refcopy_spv.h"
 #include "recon_out8_spv.h"
 #include "recon_fused_spv.h"
+#include "recon_inter_spv.h"
 
 #define NSLOT 10
 
@@ -38,7 +39,8 @@ struct Av1Recon {
     size_t map_cap[3];
     int pq[VK_SLOTS], npq;            /* emplacements soumis, pas encore attendus (ordre) */
     VkCtx *vk;
-    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8, fused;
+    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8, fused, inter;
+    int split_inter;            /* MC et composées dans recon_inter (pipeline léger) */
     int fuse;                   /* un dispatch par niveau (recon_fused) */
     int want_out8, keep_full;
     int discard;                /* personne ne lit les pixels : pas de relecture de l'image finale */   /* sortie 8 bits pour l'affichage ; garder aussi l'image complète */
@@ -99,7 +101,8 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->refcopy, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
         vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48) ||
         vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48) ||
-        vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), 8, 72)) {
+        vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), 8, 72) ||
+        vk_pipe_create(vk, &r->inter, recon_inter_spv, sizeof(recon_inter_spv), 8, 72)) {
         free(r);
         return NULL;
     }
@@ -196,6 +199,7 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->copy2);
     vk_pipe_destroy(r->vk, &r->out8);
     vk_pipe_destroy(r->vk, &r->fused);
+    vk_pipe_destroy(r->vk, &r->inter);
     vk_buf_destroy(r->vk, &r->bpres);
     vk_pipe_destroy(r->vk, &r->lr);
     free(r);
@@ -398,6 +402,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     int32_t *partner = malloc((size_t)(n + 1) * 4);   /* prédiction <-> résidu joint */
     int last_on[3] = { -1, -1, -1 };                 /* dernière opération de chaque plan */
     r->fuse = !getenv("AV1GPU_NOFUSE");
+    r->split_inter = !getenv("AV1GPU_NOSPLIT");
     const int join = r->fuse && !getenv("AV1GPU_NOJOIN");
     int maxl = 0;
     for (int i = 0; i < n; i++) {
@@ -706,6 +711,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     if (r->fuse) {
         VkBuf *bf[8] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb };
         vk_pipe_bind(vk, &r->fused, bf);
+        vk_pipe_bind(vk, &r->inter, bf);
     }
 
     /* étapes : une ou deux par niveau */
@@ -726,23 +732,36 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         if (tot > (uint32_t)r->st.max_width) r->st.max_width = (int)tot;
         if (ns + 8 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
         const size_t lvl_first = ns;     /* les opérations d'un même niveau sont indépendantes */
-        if (r->fuse) {   /* un seul dispatch : [prédictions][MC][résidus][composées] */
+        if (r->fuse) {
+            /* deux dispatches sans barrière entre eux (opérations indépendantes) :
+             * recon_inter [MC][composées], léger, pour le gros niveau inter ;
+             * recon_fused [prédictions + résidus joints][résidus] */
             const uint32_t pwg = np;   /* une prédiction par workgroup */
             const uint32_t nmc = start[NCLS * l + 2] - start[NCLS * l + 1];
             const uint32_t nres = start[NCLS * l + 3] - start[NCLS * l + 2];
             const uint32_t ncp = start[NCLS * l + 4] - start[NCLS * l + 3];
-            const uint32_t twg = pwg + nmc + nres + ncp;
-            if (!twg) continue;
-            const uint32_t gx = twg < 65535 ? twg : 65535, gy = (twg + gx - 1) / gx;
-            pcs[ns] = (PC){ { bdmax, r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
-                              fr->coef_bytes == 2, fr->coef_compact,
-                              (int32_t)start[NCLS * l], (int32_t)np, (int32_t)pwg,
-                              (int32_t)start[NCLS * l + 1], (int32_t)nmc,
-                              (int32_t)start[NCLS * l + 2], (int32_t)nres,
-                              (int32_t)start[NCLS * l + 3], (int32_t)ncp } };
-            steps[ns] = (VkStep){ &r->fused, NULL, gx, gy, 1 };
-            steps[ns].aux = (int)tot;
-            ns++;
+            const int split = r->split_inter;
+            const uint32_t iwg = split ? nmc + ncp : 0;
+            const uint32_t fwg = pwg + nres + (split ? 0 : nmc + ncp);
+            if (!iwg && !fwg) continue;
+            int first_in_level = 1;
+            for (int pass = 0; pass < 2; pass++) {
+                const uint32_t twg = pass == 0 ? iwg : fwg;
+                if (!twg) continue;
+                const int inter = pass == 0;
+                const uint32_t gx = twg < 65535 ? twg : 65535, gy = (twg + gx - 1) / gx;
+                pcs[ns] = (PC){ { bdmax, r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
+                                  fr->coef_bytes == 2, fr->coef_compact,
+                                  (int32_t)start[NCLS * l], inter ? 0 : (int32_t)np, inter ? 0 : (int32_t)pwg,
+                                  (int32_t)start[NCLS * l + 1], inter || !split ? (int32_t)nmc : 0,
+                                  (int32_t)start[NCLS * l + 2], inter ? 0 : (int32_t)nres,
+                                  (int32_t)start[NCLS * l + 3], inter || !split ? (int32_t)ncp : 0 } };
+                steps[ns] = (VkStep){ inter ? &r->inter : &r->fused, NULL, gx, gy, 1 };
+                steps[ns].nobar = !first_in_level;
+                steps[ns].aux = (int)twg;   /* profilage : largeur de ce dispatch */
+                first_in_level = 0;
+                ns++;
+            }
             continue;
         }
         if (np) {
@@ -832,7 +851,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     for (size_t k = 0; k < ns; k++) {
         steps[k].pc = &pcs[k];
         const VkPipe *pp = steps[k].pipe;   /* catégories du profilage GPU */
-        steps[k].tag = pp == &r->fused || pp == &r->pred || pp == &r->mc || pp == &r->resid || pp == &r->comp ? 1 :
+        steps[k].tag = pp == &r->fused || pp == &r->inter || pp == &r->pred || pp == &r->mc || pp == &r->resid || pp == &r->comp ? 1 :
                        pp == &r->lf ? 2 : pp == &r->cdef || pp == &r->copy ? 3 : pp == &r->lr || pp == &r->copy2 ? 4 :
                        pp == &r->refcopy ? 5 : pp == &r->out8 ? 6 : 7;
     }

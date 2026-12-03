@@ -35,7 +35,10 @@ layout(push_constant) uniform PC {
 #include "mc_tables.glsl"
 #ifndef HAVE_T
 #define HAVE_T
-shared int T[64 * 64];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#ifndef TSIZE
+#define TSIZE 4096
+#endif
+shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
 #endif
 
 // source en cours : référence (début, largeur, hauteur du plan) et position
@@ -150,7 +153,7 @@ void main()
 
     // bandes de lignes paires : A (source 0), B (source 1) et la passe
     // horizontale d'un filtre 2D tiennent dans T
-    int rows = min(h, max(2, (4096 / w - 7) / 3) & ~1);
+    int rows = min(h, max(2, (TSIZE / w - 7) / 3) & ~1);
     int mask_sh = bitdepth + ib - 4;
     int mask_rnd = 1 << (mask_sh - 5);
     for (int yc = 0; yc < h; yc += rows) {

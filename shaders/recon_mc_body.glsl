@@ -36,7 +36,10 @@ layout(push_constant) uniform PC {
 #include "mc_tables.glsl"
 #ifndef HAVE_T
 #define HAVE_T
-shared int T[64 * 64];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#ifndef TSIZE
+#define TSIZE 4096
+#endif
+shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
 #endif
 
 int g_ro, g_rs, g_cw, g_ch, g_sx, g_sy;
@@ -115,7 +118,7 @@ void main()
         // 2D : bandes de lignes ; passe horizontale dans T, puis verticale
         int hb = filter_base(F2D_H[f2d], mx, w > 4 ? 0 : 1);
         int vb = filter_base(F2D_V[f2d], my, h > 4 ? 0 : 1);
-        int rows = min(h, 4096 / w - 7);
+        int rows = min(h, TSIZE / w - 7);
         for (int yc = 0; yc < h; yc += rows) {
             int rc = min(rows, h - yc);
             for (int i = int(gl_LocalInvocationID.x); i < (rc + 7) * w; i += 64) {
