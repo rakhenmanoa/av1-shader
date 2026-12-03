@@ -83,7 +83,10 @@ TxBlock load_block() { return blk[pc.block_base + WG_X]; }
 #define PUT_RES(row, col, v) res[int(b.res_off) + (row) * int(b.res_stride) + (col)] = (v)
 #endif
 
-shared int T[64 * 64];
+#ifndef HAVE_T
+#define HAVE_T
+shared int T[64 * 64];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#endif
 
 #include "itx_1d.glsl"
 

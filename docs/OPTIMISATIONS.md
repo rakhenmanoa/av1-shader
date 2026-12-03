@@ -101,3 +101,5 @@ coûte environ 600 µs.
 | Résidu joint à sa prédiction dans le même workgroup (un niveau au lieu de deux) | **fait** : -20 % de niveaux en intra, -30 % sur rav1e (`AV1GPU_NOJOIN=1` pour comparer) |
 | Regrouper les images indépendantes dans les mêmes niveaux | **reportée** : seulement 4 à 5 % des images YouTube ne référencent pas la précédente ; 50 % sur `video1080.ivf`, mais là c'est la lecture entropique qui limite |
 | Joindre aussi la compensation de mouvement et ses résidus | à faire : un niveau de moins par image inter (une barrière, environ 25 µs) |
+| Lecture sans fenêtre : plus de relecture de l'image finale (`AV1GPU_READBACK=1` pour la forcer) | **fait** : 2,1 ms de PCIe par image en 4K ; 4K 116 -> 149 images/s, 1080p 400 -> 500 |
+| Filtres 2D de compensation de mouvement en deux passes : la passe horizontale est gardée en mémoire partagée au lieu d'être recalculée 8 fois (MC simple, warp, prédictions composées et leur masque) | **fait** |

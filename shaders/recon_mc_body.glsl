@@ -6,9 +6,9 @@
  * Un workgroup = une opération (kind AV1_OP_MC), 64 invocations qui se
  * partagent les pixels. L'extension des bords (emu_edge) de dav1d est
  * remplacée par un écrêtage des coordonnées dans l'image de référence, ce
- * qui donne les mêmes pixels. Le filtre vertical d'un 2D recalcule les
- * 8 lignes horizontales par pixel au lieu de les garder (plus de calcul,
- * pas de mémoire partagée, même résultat).
+ * qui donne les mêmes pixels. Filtres 2D : la passe horizontale est
+ * calculée une fois par ligne dans la mémoire partagée T (bandes de lignes),
+ * puis la passe verticale la lit.
  */
 #ifndef FUSED
 layout(local_size_x = 64) in;
@@ -34,6 +34,10 @@ layout(push_constant) uniform PC {
 #endif
 
 #include "mc_tables.glsl"
+#ifndef HAVE_T
+#define HAVE_T
+shared int T[64 * 64];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#endif
 
 int g_ro, g_rs, g_cw, g_ch, g_sx, g_sy;
 
@@ -84,25 +88,51 @@ void main()
         // intermédiaire r (0..14) lit la ligne source r - 3
         int xo = int(pc.base + WG_X) * 16;
         int al = extv[xo], be = extv[xo + 1], ga = extv[xo + 2], de = extv[xo + 3];
-        for (int i = int(gl_LocalInvocationID.x); i < 64; i += 64) {
+        // passe horizontale : 15 lignes x 8 colonnes, une fois chacune (ne dépend que de x et r)
+        for (int i = int(gl_LocalInvocationID.x); i < 15 * 8; i += 64) {
+            int x = i & 7, r = i >> 3;
+            int tmx = mx + r * be + x * al;
+            int fx = 64 + ((tmx + 512) >> 10);
+            int m = 0;
+            for (int t = 0; t < 8; t++) m += WARP[fx * 8 + t] * S(x + t - 3, r - 3);
+            T[i] = (m + ((1 << (7 - ib)) >> 1)) >> (7 - ib);
+        }
+        barrier();
+        {
+            int i = int(gl_LocalInvocationID.x);
             int x = i & 7, y = i >> 3;
             int tmy = my + y * de + x * ga;
             int fy = 64 + ((tmy + 512) >> 10);
             int s = 0;
-            for (int k = 0; k < 8; k++) {
-                int r = y + k;
-                int tmx = mx + r * be + x * al;
-                int fx = 64 + ((tmx + 512) >> 10);
-                int m = 0;
-                for (int t = 0; t < 8; t++) m += WARP[fx * 8 + t] * S(x + t - 3, r - 3);
-                m = (m + ((1 << (7 - ib)) >> 1)) >> (7 - ib);
-                s += WARP[fy * 8 + k] * m;
-            }
+            for (int k = 0; k < 8; k++) s += WARP[fy * 8 + k] * T[(y + k) * 8 + x];
             pix[dst + y * st + x] = uint16_t( uint(clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib))));
         }
         return;
     }
     int irnd = 32 + ((1 << (6 - ib)) >> 1);
+
+    if (f2d != 9 && mx != 0 && my != 0) {
+        // 2D : bandes de lignes ; passe horizontale dans T, puis verticale
+        int hb = filter_base(F2D_H[f2d], mx, w > 4 ? 0 : 1);
+        int vb = filter_base(F2D_V[f2d], my, h > 4 ? 0 : 1);
+        int rows = min(h, 4096 / w - 7);
+        for (int yc = 0; yc < h; yc += rows) {
+            int rc = min(rows, h - yc);
+            for (int i = int(gl_LocalInvocationID.x); i < (rc + 7) * w; i += 64) {
+                int x = i % w, r = i / w;
+                T[i] = hfilt(x, yc + r - 3, hb, 6 - ib);
+            }
+            barrier();
+            for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
+                int x = i % w, y = i / w;
+                int s = 0;
+                for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T[(y + j) * w + x];
+                pix[dst + (yc + y) * st + x] = uint16_t( uint(clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib))));
+            }
+            barrier();
+        }
+        return;
+    }
 
     for (int i = int(gl_LocalInvocationID.x); i < w * h; i += 64) {
         int x = i % w, y = i / w;

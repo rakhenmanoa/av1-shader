@@ -33,6 +33,10 @@ layout(push_constant) uniform PC {
 #endif
 
 #include "mc_tables.glsl"
+#ifndef HAVE_T
+#define HAVE_T
+shared int T[64 * 64];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#endif
 
 // source en cours : référence (début, largeur, hauteur du plan) et position
 int g_ro, g_cw, g_ch, g_sx, g_sy;
@@ -98,6 +102,35 @@ int prep_px(int o, int k, int x, int y, int ib, int bias)
     return (S(x, y) << ib) - bias;
 }
 
+// valeurs « prep » de la source k pour les lignes [yc, yc + rc) dans T[out..] ;
+// filtres 2D : passe horizontale dans T[tmp..] puis verticale. Appelée de
+// façon uniforme par tout le workgroup (barrières).
+void prep_rows(int o, int k, int yc, int rc, int w, int out_off, int tmp_off, int ib, int bias)
+{
+    int e = (o / 16) * 16 + k * 8;
+    int mx = extv[e + 5], my = extv[e + 6], f2d = extv[e + 7];
+    if (f2d != 9 && mx != 0 && my != 0) {
+        g_ro = extv[e]; g_cw = extv[e + 1]; g_ch = extv[e + 2]; g_sx = extv[e + 3]; g_sy = extv[e + 4];
+        int hb = filter_base(F2D_H[f2d], mx, g_bw > 4 ? 0 : 1);
+        int vb = filter_base(F2D_V[f2d], my, g_bh > 4 ? 0 : 1);
+        for (int i = int(gl_LocalInvocationID.x); i < (rc + 7) * w; i += 64) {
+            int x = i % w, r = i / w;
+            T[tmp_off + i] = hfilt(x, yc + r - 3, hb, 6 - ib);
+        }
+        barrier();
+        for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
+            int x = i % w, y = i / w;
+            int s = 0;
+            for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T[tmp_off + (y + j) * w + x];
+            T[out_off + i] = rnd_sh(s, 6) - bias;
+        }
+    } else {
+        for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64)
+            T[out_off + i] = prep_px(o, k, i % w, yc + i / w, ib, bias);
+    }
+    barrier();
+}
+
 void main()
 {
     int o = int(pc.base + WG_X) * 16;
@@ -115,50 +148,58 @@ void main()
     int bias = bdmax == 255 ? 0 : 8192;
     int bitdepth = bdmax == 255 ? 8 : bdmax == 1023 ? 10 : 12;
 
-    for (int i = int(gl_LocalInvocationID.x); i < w * h; i += 64) {
-        int x = i % w, y = i / w;
-        int a = prep_px(o, 0, x, y, ib, bias);
-        int b = prep_px(o, 1, x, y, ib, bias);
-        int v;
-        if (mode == 0) {
-            v = (a + b + (1 << ib) + bias * 2) >> (ib + 1);
-        } else if (mode == 1) {
-            v = (a * angle + b * (16 - angle) + (8 << ib) + bias * 16) >> (ib + 4);
-        } else if (mode == 2) {
-            int m = morg == 0 ? pool[mbase + i] : maskbuf[mbase + i];
-            v = (a * m + b * (64 - m) + (32 << ib) + bias * 64) >> (ib + 6);
-        } else {
-            int mask_sh = bitdepth + ib - 4;
-            int mask_rnd = 1 << (mask_sh - 5);
-            int diff = a - b;
-            int m = min(38 + ((abs(diff) + mask_rnd) >> mask_sh), 64);
-            v = (diff * m + b * 64 + (32 << ib) + bias * 64) >> (ib + 6);
+    // bandes de lignes paires : A (source 0), B (source 1) et la passe
+    // horizontale d'un filtre 2D tiennent dans T
+    int rows = min(h, max(2, (4096 / w - 7) / 3) & ~1);
+    int mask_sh = bitdepth + ib - 4;
+    int mask_rnd = 1 << (mask_sh - 5);
+    for (int yc = 0; yc < h; yc += rows) {
+        int rc = min(rows, h - yc);
+        int A = 0, B = rc * w, TMP = 2 * rc * w;
+        prep_rows(o, 0, yc, rc, w, A, TMP, ib, bias);
+        prep_rows(o, 1, yc, rc, w, B, TMP, ib, bias);
+        for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
+            int x = i % w, y = i / w;
+            int a = T[A + i], b = T[B + i];
+            int v;
+            if (mode == 0) {
+                v = (a + b + (1 << ib) + bias * 2) >> (ib + 1);
+            } else if (mode == 1) {
+                v = (a * angle + b * (16 - angle) + (8 << ib) + bias * 16) >> (ib + 4);
+            } else if (mode == 2) {
+                int gi = (yc + y) * w + x;
+                int m = morg == 0 ? pool[mbase + gi] : maskbuf[mbase + gi];
+                v = (a * m + b * (64 - m) + (32 << ib) + bias * 64) >> (ib + 6);
+            } else {
+                int diff = a - b;
+                int m = min(38 + ((abs(diff) + mask_rnd) >> mask_sh), 64);
+                v = (diff * m + b * 64 + (32 << ib) + bias * 64) >> (ib + 6);
+            }
+            pix[dst + (yc + y) * st + x] = uint16_t( uint(clamp(v, 0, bdmax)));
         }
-        pix[dst + y * st + x] = uint16_t( uint(clamp(v, 0, bdmax)));
-    }
-
-    if (mode == 3) {
-        // masque calculé, à la résolution demandée (flags : 0 = 4:4:4, 1 = 4:2:2, 2 = 4:2:0)
-        int sign = angle;
-        int mask_sh = bitdepth + ib - 4;
-        int mask_rnd = 1 << (mask_sh - 5);
-        int mw = flags == 0 ? w : w >> 1, mh = flags == 2 ? h >> 1 : h;
-        for (int i = int(gl_LocalInvocationID.x); i < mw * mh; i += 64) {
-            int cx = i % mw, cy = i / mw;
-            int sum = 0, cnt = 0;
+        if (mode == 3) {
+            // masque calculé pour les lignes de la bande, à la résolution demandée
+            // (flags : 0 = 4:4:4, 1 = 4:2:2, 2 = 4:2:0)
+            int sign = angle;
             int xs = flags == 0 ? 1 : 2, ys = flags == 2 ? 2 : 1;
-            for (int dy = 0; dy < ys; dy++)
-                for (int dx = 0; dx < xs; dx++) {
-                    int x = cx * xs + dx, y = cy * ys + dy;
-                    int diff = prep_px(o, 0, x, y, ib, bias) - prep_px(o, 1, x, y, ib, bias);
-                    sum += min(38 + ((abs(diff) + mask_rnd) >> mask_sh), 64);
-                    cnt++;
-                }
-            int m;
-            if (flags == 0)      m = sum;
-            else if (flags == 1) m = (sum + 1 - sign) >> 1;
-            else                 m = (sum + 2 - sign) >> 2;
-            maskbuf[mout + i] = m;
+            int mw = w / xs;
+            int cy0 = yc / ys, ncy = rc / ys;
+            for (int i = int(gl_LocalInvocationID.x); i < mw * ncy; i += 64) {
+                int cx = i % mw, cyl = i / mw;
+                int sum = 0;
+                for (int dy = 0; dy < ys; dy++)
+                    for (int dx = 0; dx < xs; dx++) {
+                        int li = (cyl * ys + dy) * w + cx * xs + dx;
+                        int diff = T[A + li] - T[B + li];
+                        sum += min(38 + ((abs(diff) + mask_rnd) >> mask_sh), 64);
+                    }
+                int m;
+                if (flags == 0)      m = sum;
+                else if (flags == 1) m = (sum + 1 - sign) >> 1;
+                else                 m = (sum + 2 - sign) >> 2;
+                maskbuf[mout + (cy0 + cyl) * mw + cx] = m;
+            }
         }
+        barrier();
     }
 }
