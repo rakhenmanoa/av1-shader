@@ -55,6 +55,7 @@ int rdcoef(TxBlock b, int i)
     if (pc.pad0 != 0) return bitfieldExtract(coef[g >> 1], (g & 1) * 16, 16);
     return coef[g];
 }
+#define NCOEF(b) ((b).ncoef)
 #define PUT_RES(row, col, v) \
     pix[b.dst + (row) * b.stride + (col)] = uint16_t( \
         uint(clamp(int(uint(pix[b.dst + (row) * b.stride + (col)])) + (v), 0, pc.bitdepth_max)))
@@ -80,6 +81,7 @@ layout(push_constant) uniform PC {
 
 TxBlock load_block() { return blk[pc.block_base + WG_X]; }
 #define rdcoef(b, i) coef[int((b).coef_off) + (i)]
+#define NCOEF(b) (1 << 30)
 #define PUT_RES(row, col, v) res[int(b.res_off) + (row) * int(b.res_stride) + (col)] = (v)
 #endif
 
@@ -129,6 +131,37 @@ void run1d(int lsz, int type, int c, int stride, int mn, int mx)
     }
 }
 
+// Écriture du résultat : 4 pixels lus d'abord, puis écrits, pour que les
+// lectures en mémoire globale partent ensemble au lieu d'attendre une à une.
+// dcv : valeur DC (use_dc) ou T[i] arrondi.
+void put_all(TxBlock b, int lw, int n, int dcv, bool use_dc)
+{
+    int w = 4 << lw;
+    int tid = int(gl_LocalInvocationID.x);
+    for (int i0 = tid; i0 < n; i0 += 256) {
+#ifdef RECON
+        int idx[4]; int cur[4];
+        for (int u = 0; u < 4; u++) {
+            int i = i0 + u * 64;
+            idx[u] = b.dst + (i >> (lw + 2)) * b.stride + (i & (w - 1));
+            cur[u] = i < n ? int(uint(pix[idx[u]])) : 0;
+        }
+        for (int u = 0; u < 4; u++) {
+            int i = i0 + u * 64;
+            if (i < n) {
+                int v = use_dc ? dcv : (T[i] + 8) >> 4;
+                pix[idx[u]] = uint16_t(uint(clamp(cur[u] + v, 0, pc.bitdepth_max)));
+            }
+        }
+#else
+        for (int u = 0; u < 4; u++) {
+            int i = i0 + u * 64;
+            if (i < n) PUT_RES(i >> (lw + 2), i & (w - 1), use_dc ? dcv : (T[i] + 8) >> 4);
+        }
+#endif
+    }
+}
+
 void main()
 {
     TxBlock b = load_block();
@@ -166,8 +199,7 @@ void main()
         dc = (dc * 181 + 128) >> 8;
         dc = (dc + rnd) >> shift;
         dc = (dc * 181 + 128 + 2048) >> 12;
-        for (int i = tid; i < w * h; i += 64)
-            PUT_RES(i >> (lw + 2), i & (w - 1), dc);
+        put_all(b, lw, w * h, dc, true);
         return;
     }
 
@@ -187,22 +219,32 @@ void main()
     bool split_r = H_TYPE[txtp] == 0 && lw >= 3 && sh * 2 <= 64;
     bool split_c = V_TYPE[txtp] == 0 && lh >= 3 && w * 2 <= 64;
 
+    // Coefficients dans T (disposition coef[y + x * sh] -> T[y * w + x]) : zéros
+    // partout, puis seulement les coefficients possiblement non nuls (ncoef),
+    // répartis sur les 64 invocations, 4 lectures lancées ensemble
+    for (int i = tid; i < w * h; i += 64) T[i] = 0;
+    barrier();
+    {
+        int nc = min(NCOEF(b), sh * sw);
+        for (int i0 = tid; i0 < nc; i0 += 256) {
+            int v[4];
+            for (int u = 0; u < 4; u++) v[u] = i0 + u * 64 < nc ? rdcoef(b, i0 + u * 64) : 0;
+            for (int u = 0; u < 4; u++) {
+                int i = i0 + u * 64;
+                if (i < nc) {
+                    int x = i / sh, y = i - x * sh;
+                    T[y * w + x] = rect2 ? (v[u] * 181 + 128) >> 8 : v[u];
+                }
+            }
+        }
+    }
+    barrier();
+
     // Passe 1 : lignes (transformée horizontale)
     if (split_r) {
         int r = tid >> 1, hf = tid & 1;
         bool act = r < sh;
         int base = r * w;
-        if (act)
-            for (int x = hf; x < w; x += 2) {
-                int v = 0;
-                if (x < sw) {
-                    v = rdcoef(b, r + x * sh);
-                    if (rect2) v = (v * 181 + 128) >> 8;
-                }
-                T[base + x] = v;
-            }
-        for (int rr = sh + tid; rr < h; rr += 64)
-            for (int x = 0; x < w; x++) T[rr * w + x] = 0;
         barrier();
         if (act) dct_half(lw, hf, base, 1, row_min, row_max);
         barrier();
@@ -218,20 +260,9 @@ void main()
     } else {
         if (tid < sh) {
             int base = tid * w;
-            for (int x = 0; x < w; x++) {
-                int v = 0;
-                if (x < sw) {
-                    v = rdcoef(b, tid + x * sh);
-                    if (rect2) v = (v * 181 + 128) >> 8;
-                }
-                T[base + x] = v;
-            }
             run1d(lw, H_TYPE[txtp], base, 1, row_min, row_max);
             for (int x = 0; x < w; x++)
                 T[base + x] = clamp((T[base + x] + rnd) >> shift, col_min, col_max);
-        } else if (tid < h) {
-            for (int x = 0; x < w; x++)
-                T[tid * w + x] = 0;
         }
     }
     barrier();
@@ -251,6 +282,5 @@ void main()
     }
     barrier();
 
-    for (int i = tid; i < w * h; i += 64)
-        PUT_RES(i >> (lw + 2), i & (w - 1), (T[i] + 8) >> 4);
+    put_all(b, lw, w * h, 0, false);
 }
