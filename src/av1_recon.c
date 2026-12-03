@@ -31,6 +31,7 @@ typedef struct FrameSet {
     VkBuf *bfin;              /* tampon de la trame finale : bpix, ou bpix2 après le CDEF */
     VkBuf *cbuf;              /* coefficients prêtés par le pont (sans copie), gardés le temps du GPU */
     VkBuf bdbg;               /* mesure AV1GPU_CLOCK */
+    int clk_pending;
     int o8_w, o8_h;
 } FrameSet;
 
@@ -286,13 +287,7 @@ double av1_recon_sync(Av1Recon *r)
     for (int i = 1; i < r->npq; i++) r->pq[i - 1] = r->pq[i];
     r->npq--;
     r->rd = &r->fs[s];
-    const double us = vk_wait_slot(r->vk, s);
-    if (r->clk && r->rd->bdbg.map) {
-        const uint32_t *d = r->rd->bdbg.map;
-        for (int i = 0; i < 40; i++) r->clk_acc[i] += d[i];
-        r->clk_frames++;
-    }
-    return us;
+    return vk_wait_slot(r->vk, s);
 }
 
 /* mesure AV1GPU_CLOCK : sommes (unités de 16 cycles) et nombre de trames ; 0 si inactive */
@@ -368,6 +363,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     vk->slot = myslot;
     vk_wait_slot(vk, myslot);
     r->F = &r->fs[myslot];
+    if (r->clk && r->F->bdbg.map && r->F->clk_pending) {   /* mesure de la trame précédente de cet emplacement */
+        const uint32_t *d = r->F->bdbg.map;
+        for (int i = 0; i < 40; i++) r->clk_acc[i] += d[i];
+        r->clk_frames++;
+        r->F->clk_pending = 0;
+    }
     /* coefficients : si la trame arrive dans un tampon GPU du pont, le garder sans copie ;
      * le pont reçoit en échange celui de la trame qui occupait cet emplacement (terminée) */
     VkBuf *cb = &r->F->bcoef;
@@ -730,6 +731,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         vk_pipe_bind(vk, &r->inter, bf);
         if (r->clk && !vk_buf_reserve(vk, &r->F->bdbg, 256)) {
             memset(r->F->bdbg.map, 0, 256);
+            r->F->clk_pending = 1;
             VkBuf *bfc[9] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
             vk_pipe_bind(vk, &r->fusedclk, bfc);
         }
