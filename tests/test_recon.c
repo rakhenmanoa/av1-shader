@@ -31,7 +31,7 @@ static long win_t0;
 static int nogpu, fast;
 static int want_win_any(void);
 static double frame_ms;   /* durée d'une image d'après l'IVF (0 = inconnue) */
-static int nocmp, play, nthreads = 0, fdelay = 0;
+static int nocmp, play, nthreads = 0, fdelay = 0, pont_fils = 0;
 static double T_idle, T_last_end;
 #include <time.h>
 static double T_wall0, T_cb, T_rec, T_disp, T_cmp;
@@ -278,8 +278,20 @@ static void on_frame_q(void *opaque, const Av1P1Frame *fr)
 {
     const double t0 = tnow();
     pthread_mutex_lock(&prod_mtx);
-    if (!pont_thr_ok) { pont_thr = pthread_self(); pont_thr_ok = 1; cpu_pont0 = pthread_equal(pont_thr, main_thr) ? cpu_main0 : 0; }
-    cpu_pont = thr_cpu_ms(pont_thr);
+    {   /* CPU des fils du pont (plusieurs avec le pont parallèle) */
+        static pthread_t pth[4];
+        static int npth;
+        const pthread_t me = pthread_self();
+        int k = 0;
+        while (k < npth && !pthread_equal(pth[k], me)) k++;
+        if (k == npth && npth < 4) {
+            pth[npth++] = me;
+            if (!pont_thr_ok) { pont_thr = me; pont_thr_ok = 1; cpu_pont0 = pthread_equal(me, main_thr) ? cpu_main0 : 0; }
+        }
+        double sum = 0;
+        for (int i = 0; i < npth; i++) sum += thr_cpu_ms(pth[i]);
+        cpu_pont = sum;
+    }
     QItem *it = q_reserve();
     it->end = 0;
     it->pres = 0;
@@ -470,6 +482,15 @@ static int run(Ctx *c, const char *path)
         fprintf(stderr, "dav1d sans le patch av1gpu ?\n");
         return 1;
     }
+    {   /* pont parallèle : par défaut 2 fils dès 3 fils dav1d en mode lecture */
+        int pw = play && nthreads >= 3 ? 2 : 1;
+        if (pont_fils > 0) pw = pont_fils;
+        if (getenv("AV1GPU_PONT_FILS")) pw = atoi(getenv("AV1GPU_PONT_FILS"));
+        if (pw > 1 && nthreads > 1 && play) {
+            if (av1p1_set_workers(d, pw)) fprintf(stderr, "pont parallèle refusé\n");
+            else fprintf(stderr, "pont : %d fils\n", pw);
+        }
+    }
     long f0 = c->frames, c0 = c->compared, s0 = c->skipped, b0 = c->bad_pix;
     uint8_t *buf = NULL;
     if (q_on) pthread_create(&q_thr, NULL, q_consumer, c);
@@ -545,6 +566,7 @@ int main(int argc, char **argv)
     while (first < argc && argv[first][0] == '-') {
         if (!strcmp(argv[first], "-v")) c.verbose = 1;
         else if (!strcmp(argv[first], "-nodb")) nodb = 1;
+        else if (!strcmp(argv[first], "-pw") && first + 1 < argc) pont_fils = atoi(argv[++first]);
         else if (!strcmp(argv[first], "-t") && first + 1 < argc) { nthreads = atoi(argv[++first]); if (!fdelay) fdelay = nthreads == 2 ? 2 : nthreads > 2 ? 4 : 0; }
         else if (!strcmp(argv[first], "-fd") && first + 1 < argc) fdelay = atoi(argv[++first]);
         else if (!strcmp(argv[first], "-nocmp")) nocmp = 1;

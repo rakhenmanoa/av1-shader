@@ -1,3 +1,4 @@
+#include <pthread.h>
 /* av1gpu — pont vers la 1re passe de dav1d. Seul fichier d'av1gpu qui
  * inclut les en-têtes internes de dav1d (version épinglée + patch).
  *
@@ -46,6 +47,7 @@ typedef struct Bridge {
     int flags;
 
     /* contextes DSP de remplacement, par profondeur (0 = 8 bits, 1 = haute) */
+    int split;                /* fils multiples : la validation se fait dans on_commit */
     int dsp_ready[2];
     Dav1dDSPContext walk_dsp[2], cap_dsp[2];
     itx_any_fn orig_itx[2][N_RECT_TX_SIZES][N_TX_TYPES_PLUS_LL];
@@ -127,7 +129,14 @@ typedef struct Bridge {
 
 extern void (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
 
-static Bridge *g_br; /* décodeur mono-thread : un seul pont actif à la fois */
+/* Pont du fil courant : avec plusieurs fils consommateurs (av1p1_set_workers),
+ * chaque fil a son propre pont (état du parcours, tampons de la trame). */
+static __thread Bridge *g_br;
+static __thread int g_walking;   /* crochet de bords actif (parcours en cours sur ce fil) */
+static Bridge *g_master;          /* pont créé par av1p1_attach */
+static const void *g_live[8];     /* emplacements de référence : mis à jour dans l'ordre (commit) */
+static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
+static int g_master_used;
 
 /* causes des fonctions non gérées (voir Av1P1Frame.unsup_kind) */
 enum { UK_OTHER, UK_BLEND, UK_BLEND_DIR, UK_WARP, UK_SCALED, UK_INTRA_BUF, UK_COUNT };
@@ -226,6 +235,7 @@ static void record(int tx, int txtp, void *dst, void *cf, int eob)
 static void edge_hook(int x, int hl, int y, int ht, int w, int h, int ef, int angle,
                       int mode, int tw, int th, int fe)
 {
+    if (!g_walking) return;
     g_br->pend = (Pend){ 1, x, hl, y, ht, w, h, ef, angle, mode, tw, th, fe };
 }
 
@@ -1091,7 +1101,11 @@ static uint16_t *g_cbound[N_RECT_TX_SIZES][3];
 static int coef_bound(int tx, int txtp, int eob)
 {
     const int cls = dav1d_tx_type_class[txtp];
-    uint16_t *p = g_cbound[tx][cls];
+    uint16_t *p = __atomic_load_n(&g_cbound[tx][cls], __ATOMIC_ACQUIRE);
+    if (!p) {
+        pthread_mutex_lock(&g_mtx);
+        p = g_cbound[tx][cls];
+    }
     if (!p) {
         const TxfmInfo *t = &dav1d_txfm_dimensions[tx];
         const int slw = imin(t->lw, TX_32X32), slh = imin(t->lh, TX_32X32);
@@ -1106,7 +1120,9 @@ static int coef_bound(int tx, int txtp, int eob)
             if (rc > m) m = rc;
             p[i] = (uint16_t)(m + 1);
         }
-        g_cbound[tx][cls] = p;
+        __atomic_store_n(&g_cbound[tx][cls], p, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_mtx);
+       
     }
     return p[eob];
 }
@@ -1192,11 +1208,23 @@ static void p1_ft(void) { if (p1_nf) fprintf(stderr, "filtres (ms/trame) : débl
 static double p1_now(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return s.tv_sec * 1e3 + s.tv_nsec / 1e6; }
 const double *av1p1_timers(void) { return p1_t; }
 
+static void on_commit_br(Bridge *br, Dav1dFrameContext *f);
 static void on_pass1(void *cookie, Dav1dFrameContext *f)
 {
     double tm0 = p1_now(), tm1;
-    Bridge *br = cookie;
-    g_br = br;
+    Bridge *br = g_br;
+    if (!br) {   /* premier passage sur ce fil : le pont d'origine, ou une copie vide */
+        Bridge *m = cookie;
+        pthread_mutex_lock(&g_mtx);
+        if (!g_master_used) { g_master_used = 1; br = m; }
+        pthread_mutex_unlock(&g_mtx);
+        if (!br) {
+            br = calloc(1, sizeof(*br));
+            if (!br) abort();
+            br->cb = m->cb; br->opaque = m->opaque; br->flags = m->flags; br->split = m->split;
+        }
+        g_br = br;
+    }
     br->fr = (Av1P1Frame){
         .seq = f->seq_hdr, .hdr = f->frame_hdr,
         .width = f->frame_hdr->width[0], .height = f->frame_hdr->height,
@@ -1240,9 +1268,10 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->cur_f = f;
     build_addr_maps(br, f);
     f->dsp = &br->walk_dsp[hbd];
-    dav1d_av1gpu_edge_hook = edge_hook;
+    dav1d_av1gpu_edge_hook = edge_hook;   /* reste installé : ne réagit que pendant un parcours */
+    g_walking = 1;
     dav1d_av1gpu_walk(f);
-    dav1d_av1gpu_edge_hook = NULL;
+    g_walking = 0;
     tm1 = p1_now(); p1_t[1] += tm1 - tm0; tm0 = tm1;
     br->lfe_n = 0;
     if ((br->flags & AV1P1_DEBLOCK) && (f->frame_hdr->loopfilter.level_y[0] || f->frame_hdr->loopfilter.level_y[1])) {
@@ -1328,11 +1357,11 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     memcpy(br->fr.refs, br->refs, sizeof(br->refs));
     br->fr.n_pair_err = br->pair_err;
     br->fr.cur_key = f->cur.data[0];
-    memcpy(br->fr.live, br->live, sizeof(br->live));
-    for (int i = 0; i < 8; i++)
-        if (f->frame_hdr->refresh_frame_flags & (1 << i)) br->live[i] = f->cur.data[0];
 
     if (br->flags & AV1P1_CAPTURE) {
+        memcpy(br->fr.live, g_live, sizeof(g_live));
+        for (int i = 0; i < 8; i++)
+            if (f->frame_hdr->refresh_frame_flags & (1 << i)) g_live[i] = f->cur.data[0];
         /* la 2e passe CPU de dav1d suit : on capture ses transformées,
          * et le rappel utilisateur aura lieu dans on_post() */
         br->cap_pix_n = br->cap_coefs_n = 0;
@@ -1340,6 +1369,19 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
         f->dsp = &br->cap_dsp[hbd];
         return;
     }
+    if (!br->split) on_commit_br(br, f);
+}
+
+/* Validation d'une trame, dans l'ordre de décodage : emplacements de
+ * référence vivants, remise au rappel utilisateur, remise à zéro. */
+static void on_commit_br(Bridge *br, Dav1dFrameContext *f)
+{
+    if (!(br->flags & AV1P1_CAPTURE)) {
+        memcpy(br->fr.live, g_live, sizeof(g_live));
+        for (int i = 0; i < 8; i++)
+            if (f->frame_hdr->refresh_frame_flags & (1 << i)) g_live[i] = f->cur.data[0];
+    }
+    if (br->flags & AV1P1_CAPTURE) return;
     br->cb(br->opaque, &br->fr);
 
     /* La 1re passe n'écrit que les coefficients non nuls et suppose le tampon
@@ -1350,6 +1392,12 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
         zero_coefs(f);
         p1_t[4] += p1_now() - tz;
     }
+}
+
+static void on_commit(void *cookie, Dav1dFrameContext *f)
+{
+    (void)cookie;
+    on_commit_br(g_br, f);
 }
 
 static void on_post(void *cookie, Dav1dFrameContext *f)
@@ -1400,5 +1448,16 @@ int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags)
     br->flags = flags;
     /* br vit autant que le processus (un par décodeur ouvert) */
     if (flags & AV1P1_CAPTURE) dav1d_av1gpu_set_post_cb(c, on_post);
+    g_master = br;
+    g_master_used = 0;
+    memset(g_live, 0, sizeof(g_live));
     return dav1d_av1gpu_set_pass1_cb(c, on_pass1, br, !!(flags & AV1P1_CPU_PASS2));
+}
+
+int av1p1_set_workers(Dav1dContext *c, int n)
+{
+    if (!g_master || (g_master->flags & AV1P1_CAPTURE) || n < 1) return -1;
+    g_master->split = 1;
+    if (dav1d_av1gpu_set_workers(c, n, on_commit)) { g_master->split = 0; return -1; }
+    return 0;
 }

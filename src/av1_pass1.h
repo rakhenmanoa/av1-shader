@@ -181,6 +181,10 @@ void av1p1_swap_buffers(Av1P1Bufs *b);
 typedef void *(*Av1P1Realloc)(void *opaque, void *old, size_t old_bytes, size_t new_bytes);
 void av1p1_set_coef_alloc(Av1P1Realloc fn, void *opaque);
 int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags);
+/* Pont parallèle : n fils (1 à 4) font le parcours de trames différentes en
+ * même temps ; le rappel reste appelé dans l'ordre de décodage. Seulement en
+ * mode multi-trames de dav1d, sans capture. 0 si accepté. */
+int av1p1_set_workers(Dav1dContext *c, int n);
 
 /* Dimensions d'une taille de transformée, en pixels */
 int av1p1_tx_w(int tx);

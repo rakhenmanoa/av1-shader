@@ -174,10 +174,10 @@ index a5f044d..da73363 100644
          pthread_mutex_unlock(&c->task_thread.lock);
      }
 diff --git a/src/internal.h b/src/internal.h
-index 6c3b9e8..5166fb9 100644
+index 6c3b9e8..efd060b 100644
 --- a/src/internal.h
 +++ b/src/internal.h
-@@ -91,6 +91,23 @@ enum TaskType {
+@@ -91,6 +91,30 @@ enum TaskType {
  };
  
  struct Dav1dContext {
@@ -191,9 +191,16 @@ index 6c3b9e8..5166fb9 100644
 +    /* av1gpu, mode multi-trames : les threads de trames font la 1re passe en
 +     * parallèle ; un fil consommateur unique appelle le rappel dans l'ordre de
 +     * décodage, puis termine la trame. */
-+    Dav1dTaskContext *av1gpu_tc;     /* contexte de tâche réservé au consommateur */
++    Dav1dTaskContext *av1gpu_tc;     /* contextes de tâche réservés aux consommateurs (un par fil) */
 +    int av1gpu_thr_on;
 +    pthread_t av1gpu_thread;
++    /* plusieurs consommateurs : le rappel de 1re passe tourne en parallèle sur
++     * des trames différentes, puis le rappel de validation (commit), l'achèvement
++     * et la suite se font dans l'ordre de décodage */
++    int av1gpu_nworkers;
++    pthread_t av1gpu_workers[4];
++    void (*av1gpu_commit_cb)(void *cookie, struct Dav1dFrameContext *f);
++    unsigned av1gpu_seq_take;
 +    pthread_mutex_t av1gpu_mtx;
 +    pthread_cond_t av1gpu_cv;
 +    int av1gpu_die;
@@ -201,7 +208,7 @@ index 6c3b9e8..5166fb9 100644
      Dav1dFrameContext *fc;
      unsigned n_fc;
  
-@@ -233,6 +250,8 @@ struct Dav1dFrameContext {
+@@ -233,6 +257,8 @@ struct Dav1dFrameContext {
      struct Dav1dTileGroup *tile;
      int n_tile_data_alloc;
      int n_tile_data;
@@ -210,7 +217,7 @@ index 6c3b9e8..5166fb9 100644
  
      // for scalable references
      struct ScalableMotionParams {
-@@ -458,4 +477,19 @@ struct Dav1dTaskContext {
+@@ -458,4 +484,22 @@ struct Dav1dTaskContext {
      } task_thread;
  };
  
@@ -221,8 +228,11 @@ index 6c3b9e8..5166fb9 100644
 +int dav1d_av1gpu_walk(Dav1dFrameContext *f);
 +/* contexte de tâche à utiliser pour le parcours et les filtres enregistrés */
 +Dav1dTaskContext *dav1d_av1gpu_taskctx(Dav1dFrameContext *f);
++void dav1d_av1gpu_set_worker_tc(Dav1dTaskContext *t);
 +/* termine la trame (appelé par le fil consommateur, verrou des tâches pris) */
 +void dav1d_av1gpu_finish_frame(Dav1dFrameContext *f, int res);
++int dav1d_av1gpu_set_workers(Dav1dContext *c, int n,
++                             void (*commit)(void *cookie, Dav1dFrameContext *f));
 +void dav1d_av1gpu_set_post_cb(Dav1dContext *c,
 +                              void (*cb)(void *cookie, Dav1dFrameContext *f));
 +
@@ -262,27 +272,29 @@ index 0bf9de9..0e77efb 100644
      return mode;
  }
 diff --git a/src/lib.c b/src/lib.c
-index a97ef1f..641a2e6 100644
+index a97ef1f..dab5a7c 100644
 --- a/src/lib.c
 +++ b/src/lib.c
-@@ -221,9 +221,14 @@ COLD int dav1d_open(Dav1dContext **const c_out, const Dav1dSettings *const s) {
+@@ -221,9 +221,16 @@ COLD int dav1d_open(Dav1dContext **const c_out, const Dav1dSettings *const s) {
      if (!c->fc) goto error;
      memset(c->fc, 0, sizeof(*c->fc) * c->n_fc);
  
 -    c->tc = dav1d_alloc_aligned(ALLOC_THREAD_CTX, sizeof(*c->tc) * c->n_tc, 64);
-+    c->tc = dav1d_alloc_aligned(ALLOC_THREAD_CTX, sizeof(*c->tc) * (c->n_tc + 1), 64);
++    c->tc = dav1d_alloc_aligned(ALLOC_THREAD_CTX, sizeof(*c->tc) * (c->n_tc + 4), 64);
      if (!c->tc) goto error;
 -    memset(c->tc, 0, sizeof(*c->tc) * c->n_tc);
-+    memset(c->tc, 0, sizeof(*c->tc) * (c->n_tc + 1));
-+    /* av1gpu : un contexte de plus, réservé au fil consommateur */
++    memset(c->tc, 0, sizeof(*c->tc) * (c->n_tc + 4));
++    /* av1gpu : quatre contextes de plus, un par fil consommateur */
 +    c->av1gpu_tc = &c->tc[c->n_tc];
-+    c->av1gpu_tc->f = &c->fc[0];
-+    c->av1gpu_tc->task_thread.ttd = &c->task_thread;
-+    c->av1gpu_tc->c = c;
++    for (int i = 0; i < 4; i++) {
++        c->av1gpu_tc[i].f = &c->fc[0];
++        c->av1gpu_tc[i].task_thread.ttd = &c->task_thread;
++        c->av1gpu_tc[i].c = c;
++    }
      if (c->n_tc > 1) {
          if (pthread_mutex_init(&c->task_thread.lock, NULL)) goto error;
          if (pthread_cond_init(&c->task_thread.cond, NULL)) {
-@@ -602,6 +607,15 @@ static COLD void close_internal(Dav1dContext **const c_out, int flush) {
+@@ -602,6 +609,17 @@ static COLD void close_internal(Dav1dContext **const c_out, int flush) {
  
      if (flush) dav1d_flush(c);
  
@@ -292,44 +304,61 @@ index a97ef1f..641a2e6 100644
 +        pthread_cond_broadcast(&c->av1gpu_cv);
 +        pthread_mutex_unlock(&c->av1gpu_mtx);
 +        pthread_join(c->av1gpu_thread, NULL);
++        for (int i = 1; i < c->av1gpu_nworkers; i++) pthread_join(c->av1gpu_workers[i], NULL);
++        c->av1gpu_nworkers = 0;
 +        c->av1gpu_thr_on = 0;
 +    }
 +
      if (c->tc) {
          struct TaskThreadData *ttd = &c->task_thread;
          if (ttd->inited) {
-@@ -746,3 +760,63 @@ void dav1d_data_unref(Dav1dData *const buf) {
+@@ -746,3 +764,98 @@ void dav1d_data_unref(Dav1dData *const buf) {
  void dav1d_data_props_unref(Dav1dDataProps *const props) {
      dav1d_data_props_unref_internal(props);
  }
 +
 +void (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
 +
++typedef struct { Dav1dContext *c; int id; } Av1gpuWorker;
++static Av1gpuWorker av1gpu_wk[4];
++
 +static void *av1gpu_consumer(void *arg)
 +{
-+    Dav1dContext *const c = arg;
++    Av1gpuWorker *const w = arg;
++    Dav1dContext *const c = w->c;
++    dav1d_av1gpu_set_worker_tc(&c->av1gpu_tc[w->id]);
 +    for (;;) {
 +        Dav1dFrameContext *f = NULL;
 +        pthread_mutex_lock(&c->av1gpu_mtx);
 +        for (;;) {
 +            if (c->av1gpu_die) { pthread_mutex_unlock(&c->av1gpu_mtx); return NULL; }
++            /* trames prises dans l'ordre de décodage */
 +            for (unsigned i = 0; i < c->n_fc; i++)
-+                if (c->fc[i].av1gpu_ready && c->fc[i].av1gpu_seq == c->av1gpu_seq_done) { f = &c->fc[i]; break; }
++                if (c->fc[i].av1gpu_ready && c->fc[i].av1gpu_seq == c->av1gpu_seq_take) { f = &c->fc[i]; break; }
 +            if (f) break;
 +            pthread_cond_wait(&c->av1gpu_cv, &c->av1gpu_mtx);
 +        }
 +        f->av1gpu_ready = 0;
++        c->av1gpu_seq_take++;
++        pthread_cond_broadcast(&c->av1gpu_cv);
 +        pthread_mutex_unlock(&c->av1gpu_mtx);
 +
 +        const int res = f->av1gpu_res;
-+        if (!res) c->av1gpu_pass1_cb(c->av1gpu_cookie, f);
++        if (!res) c->av1gpu_pass1_cb(c->av1gpu_cookie, f);   /* en parallèle */
 +
++        /* validation et achèvement dans l'ordre de décodage */
 +        pthread_mutex_lock(&c->av1gpu_mtx);
-+        c->av1gpu_seq_done++;
++        while (c->av1gpu_seq_done != f->av1gpu_seq && !c->av1gpu_die)
++            pthread_cond_wait(&c->av1gpu_cv, &c->av1gpu_mtx);
 +        pthread_mutex_unlock(&c->av1gpu_mtx);
++        if (!res && c->av1gpu_commit_cb) c->av1gpu_commit_cb(c->av1gpu_cookie, f);
 +        pthread_mutex_lock(&c->task_thread.lock);
 +        dav1d_av1gpu_finish_frame(f, res);
 +        pthread_mutex_unlock(&c->task_thread.lock);
++        pthread_mutex_lock(&c->av1gpu_mtx);
++        c->av1gpu_seq_done++;
++        pthread_cond_broadcast(&c->av1gpu_cv);
++        pthread_mutex_unlock(&c->av1gpu_mtx);
 +    }
 +}
 +
@@ -350,9 +379,29 @@ index a97ef1f..641a2e6 100644
 +        if (pthread_mutex_init(&c->av1gpu_mtx, NULL)) return DAV1D_ERR(ENOMEM);
 +        if (pthread_cond_init(&c->av1gpu_cv, NULL)) return DAV1D_ERR(ENOMEM);
 +        c->av1gpu_die = 0;
-+        c->av1gpu_seq_next = c->av1gpu_seq_done = 0;
-+        if (pthread_create(&c->av1gpu_thread, NULL, av1gpu_consumer, c)) return DAV1D_ERR(ENOMEM);
++        c->av1gpu_seq_next = c->av1gpu_seq_done = c->av1gpu_seq_take = 0;
++        av1gpu_wk[0] = (Av1gpuWorker){ c, 0 };
++        if (pthread_create(&c->av1gpu_thread, NULL, av1gpu_consumer, &av1gpu_wk[0])) return DAV1D_ERR(ENOMEM);
++        c->av1gpu_nworkers = 1;
 +        c->av1gpu_thr_on = 1;
++    }
++    return 0;
++}
++
++/* av1gpu : n fils consommateurs (1 à 4). Le rappel de 1re passe tourne en
++ * parallèle sur des trames différentes (il ne doit dépendre que de sa trame),
++ * commit est appelé ensuite dans l'ordre de décodage. À appeler après
++ * dav1d_av1gpu_set_pass1_cb, avant le premier dav1d_send_data. */
++int dav1d_av1gpu_set_workers(Dav1dContext *const c, const int n,
++                             void (*commit)(void *cookie, Dav1dFrameContext *f))
++{
++    if (!c->av1gpu_thr_on || n < 1 || n > 4) return DAV1D_ERR(EINVAL);
++    c->av1gpu_commit_cb = commit;
++    while (c->av1gpu_nworkers < n) {
++        const int i = c->av1gpu_nworkers;
++        av1gpu_wk[i] = (Av1gpuWorker){ c, i };
++        if (pthread_create(&c->av1gpu_workers[i], NULL, av1gpu_consumer, &av1gpu_wk[i])) return DAV1D_ERR(ENOMEM);
++        c->av1gpu_nworkers++;
 +    }
 +    return 0;
 +}
@@ -363,7 +412,7 @@ index a97ef1f..641a2e6 100644
 +    c->av1gpu_post_cb = cb;
 +}
 diff --git a/src/thread_task.c b/src/thread_task.c
-index dc062ed..53e04fa 100644
+index dc062ed..2ded66b 100644
 --- a/src/thread_task.c
 +++ b/src/thread_task.c
 @@ -210,11 +210,13 @@ static inline int merge_pending(const Dav1dContext *const c) {
@@ -400,7 +449,7 @@ index dc062ed..53e04fa 100644
      }
      return 0;
  }
-@@ -590,12 +595,33 @@ static void signal_if_ready(const Dav1dContext *const c,
+@@ -590,12 +595,37 @@ static void signal_if_ready(const Dav1dContext *const c,
          pthread_cond_signal(&ttd->cond);
  }
  
@@ -411,9 +460,13 @@ index dc062ed..53e04fa 100644
      pthread_cond_signal(&f->task_thread.cond);
  }
  
++static __thread Dav1dTaskContext *av1gpu_worker_tc;   /* contexte du fil consommateur courant */
++void dav1d_av1gpu_set_worker_tc(Dav1dTaskContext *const t) { av1gpu_worker_tc = t; }
++
 +Dav1dTaskContext *dav1d_av1gpu_taskctx(Dav1dFrameContext *const f) {
 +    const Dav1dContext *const c = f->c;
-+    return c->av1gpu_thr_on ? c->av1gpu_tc : &c->tc[f - c->fc];
++    if (c->av1gpu_thr_on) return av1gpu_worker_tc ? av1gpu_worker_tc : c->av1gpu_tc;
++    return &c->tc[f - c->fc];
 +}
 +
 +static inline void finish_frame(Dav1dFrameContext *const f, const int res) {
@@ -435,7 +488,7 @@ index dc062ed..53e04fa 100644
  static inline void complete_task(Dav1dFrameContext *const f) {
      if (--f->task_thread.task_counter || !f->task_thread.done[0] ||
          (f->c->n_fc > 1 && !f->task_thread.done[1]))
-@@ -804,7 +830,8 @@ void *dav1d_worker_task(void *data) {
+@@ -804,7 +834,8 @@ void *dav1d_worker_task(void *data) {
              int res = DAV1D_ERR(EINVAL);
              if (!atomic_load_explicit(&f->task_thread.error, memory_order_relaxed))
                  res = dav1d_decode_frame_init_cdf(f);
@@ -445,7 +498,7 @@ index dc062ed..53e04fa 100644
                  res = dav1d_task_create_tile_sbrow(f, p, 0);
              pthread_mutex_lock(&ttd->lock);
              if (res) {
-@@ -825,7 +852,9 @@ void *dav1d_worker_task(void *data) {
+@@ -825,7 +856,9 @@ void *dav1d_worker_task(void *data) {
              const int uses_2pass = c->n_fc > 1;
              tc->frame_thread.pass = !uses_2pass ? 0 :
                  1 + (t->type == DAV1D_TASK_TYPE_TILE_RECONSTRUCTION);
@@ -456,7 +509,7 @@ index dc062ed..53e04fa 100644
              const int progress = error ? TILE_ERROR : 1 + sby;
  
              // signal progress
-@@ -939,8 +968,14 @@ void *dav1d_worker_task(void *data) {
+@@ -939,8 +972,14 @@ void *dav1d_worker_task(void *data) {
              atomic_store_explicit(&f->frame_thread.entropy_progress,
                                    error ? TILE_ERROR : sby + 1, memory_order_release);
              pthread_mutex_lock(&ttd->lock);

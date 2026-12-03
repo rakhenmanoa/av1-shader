@@ -147,7 +147,7 @@ grâce à `hd_filt.ivf` : toujours vérifier toutes les vidéos.
 
 | Piste | Gain estimé |
 |---|---|
-| Pont parallèle (plusieurs images à la fois) : le pont est maintenant presque saturé en 4K (3,7 ms/image) | jusqu'à ~1,5 ms/image en 4K |
+| Pont parallèle (plusieurs images à la fois) : le pont est maintenant presque saturé en 4K (3,7 ms/image) | **fait** : `-pw N` (1 à 4 fils, 2 par défaut dès `-t 3` en lecture) ; parcours en parallèle, validation dans l'ordre de décodage (emplacements de référence, file GPU) ; à mesurer |
 | Alléger l'enregistrement des filtres dans le pont (1,7 ms/image en 4K) | 0,5 à 1 ms |
 | Planification : calcul des niveaux et tri dans le pont plutôt que sur le fil GPU (1,9 ms/image en 4K) | jusqu'à 1 ms sur le fil GPU |
 | Joindre la compensation de mouvement et ses résidus | ~0,1 ms GPU |
