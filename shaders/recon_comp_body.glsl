@@ -36,7 +36,7 @@ layout(push_constant) uniform PC {
 #ifndef HAVE_T
 #define HAVE_T
 #ifndef TSIZE
-#define TSIZE 4096
+#define TSIZE 4160   /* 64 lignes de 65 (itx) */
 #endif
 shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
 #endif

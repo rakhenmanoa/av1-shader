@@ -435,23 +435,38 @@ void dct64_odd(int c, int stride, int mn, int mx)
 }
 
 int ce[16], co[16];
-// moitié hf (0 ou 1) des paires k : lecture (avant une barrière), puis écriture
+// moitié hf (0 ou 1) des paires k : lecture (avant une barrière), puis écriture.
+// Boucles de longueur constante (8 ou 16) : déroulées, ce/co restent en registres.
 void dct_combine_read(int c, int stride, int n, int hf)
 {
-    int q = n >> 2;
-    for (int i = 0; i < q; i++) {
-        int k = hf * q + i;
-        ce[i] = T[c + (2 * k) * stride];
-        co[i] = T[c + (2 * k + 1) * stride];
+    if (n == 32) {
+        for (int i = 0; i < 8; i++) {
+            int k = hf * 8 + i;
+            ce[i] = T[c + (2 * k) * stride];
+            co[i] = T[c + (2 * k + 1) * stride];
+        }
+    } else {
+        for (int i = 0; i < 16; i++) {
+            int k = hf * 16 + i;
+            ce[i] = T[c + (2 * k) * stride];
+            co[i] = T[c + (2 * k + 1) * stride];
+        }
     }
 }
 void dct_combine_write(int c, int stride, int n, int hf, int mn, int mx)
 {
-    int q = n >> 2;
-    for (int i = 0; i < q; i++) {
-        int k = hf * q + i;
-        T[c + k * stride] = CLIP(ce[i] + co[i]);
-        T[c + (n - 1 - k) * stride] = CLIP(ce[i] - co[i]);
+    if (n == 32) {
+        for (int i = 0; i < 8; i++) {
+            int k = hf * 8 + i;
+            T[c + k * stride] = CLIP(ce[i] + co[i]);
+            T[c + (31 - k) * stride] = CLIP(ce[i] - co[i]);
+        }
+    } else {
+        for (int i = 0; i < 16; i++) {
+            int k = hf * 16 + i;
+            T[c + k * stride] = CLIP(ce[i] + co[i]);
+            T[c + (63 - k) * stride] = CLIP(ce[i] - co[i]);
+        }
     }
 }
 // moitié hf d'une DCT de 2^(lsz+2) points (lsz = 3 : 32, 4 : 64)
