@@ -137,6 +137,8 @@ static Bridge *g_master;          /* pont créé par av1p1_attach */
 static const void *g_live[8];     /* emplacements de référence : mis à jour dans l'ordre (commit) */
 static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
 static int g_master_used;
+static int g_gen;                 /* incrémenté à chaque av1p1_attach (nouveau décodeur) */
+static __thread int g_br_gen;
 
 /* causes des fonctions non gérées (voir Av1P1Frame.unsup_kind) */
 enum { UK_OTHER, UK_BLEND, UK_BLEND_DIR, UK_WARP, UK_SCALED, UK_INTRA_BUF, UK_COUNT };
@@ -1213,6 +1215,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
 {
     double tm0 = p1_now(), tm1;
     Bridge *br = g_br;
+    if (br && g_br_gen != __atomic_load_n(&g_gen, __ATOMIC_ACQUIRE)) br = NULL;   /* pont d'un décodeur précédent */
     if (!br) {   /* premier passage sur ce fil : le pont d'origine, ou une copie vide */
         Bridge *m = cookie;
         pthread_mutex_lock(&g_mtx);
@@ -1224,6 +1227,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
             br->cb = m->cb; br->opaque = m->opaque; br->flags = m->flags; br->split = m->split;
         }
         g_br = br;
+        g_br_gen = __atomic_load_n(&g_gen, __ATOMIC_ACQUIRE);
     }
     br->fr = (Av1P1Frame){
         .seq = f->seq_hdr, .hdr = f->frame_hdr,
@@ -1450,6 +1454,7 @@ int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags)
     if (flags & AV1P1_CAPTURE) dav1d_av1gpu_set_post_cb(c, on_post);
     g_master = br;
     g_master_used = 0;
+    __atomic_add_fetch(&g_gen, 1, __ATOMIC_RELEASE);
     memset(g_live, 0, sizeof(g_live));
     return dav1d_av1gpu_set_pass1_cb(c, on_pass1, br, !!(flags & AV1P1_CPU_PASS2));
 }
