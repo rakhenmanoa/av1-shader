@@ -241,7 +241,7 @@ index 6c3b9e8..efd060b 100644
 +
  #endif /* DAV1D_SRC_INTERNAL_H */
 diff --git a/src/ipred_prepare.h b/src/ipred_prepare.h
-index 6a7efeb..0515aef 100644
+index 6a7efeb..14fb71e 100644
 --- a/src/ipred_prepare.h
 +++ b/src/ipred_prepare.h
 @@ -75,6 +75,13 @@
@@ -250,7 +250,7 @@ index 6a7efeb..0515aef 100644
   */
 +/* av1gpu : si défini, appelé à la fin de chaque préparation de bords avec
 + * les arguments d'entrée, l'angle final et le mode final. */
-+typedef void (*Av1gpuEdgeHook)(int x, int have_left, int y, int have_top,
++typedef int (*Av1gpuEdgeHook)(int x, int have_left, int y, int have_top,
 +                               int w, int h, int edge_flags, int angle,
 +                               int mode, int tw, int th, int filter_edge);
 +extern Av1gpuEdgeHook dav1d_av1gpu_edge_hook;
@@ -259,20 +259,25 @@ index 6a7efeb..0515aef 100644
      bytefn(dav1d_prepare_intra_edges)(int x, int have_left, int y, int have_top,
                                        int w, int h, enum EdgeFlags edge_flags,
 diff --git a/src/ipred_prepare_tmpl.c b/src/ipred_prepare_tmpl.c
-index 0bf9de9..0e77efb 100644
+index 0bf9de9..8505548 100644
 --- a/src/ipred_prepare_tmpl.c
 +++ b/src/ipred_prepare_tmpl.c
-@@ -200,5 +200,8 @@ bytefn(dav1d_prepare_intra_edges)(const int x, const int have_left,
-                             topleft_out[0] * 6 + 8) >> 4;
+@@ -114,6 +114,13 @@ bytefn(dav1d_prepare_intra_edges)(const int x, const int have_left,
+         break;
      }
  
-+    if (dav1d_av1gpu_edge_hook)
++    /* av1gpu : pendant le parcours, seuls le mode et la description des bords
++     * comptent (le GPU construit les bords lui-même) : pas de copie de pixels */
++    if (dav1d_av1gpu_edge_hook &&
 +        dav1d_av1gpu_edge_hook(x, have_left, y, have_top, w, h, edge_flags,
-+                               *angle, mode, tw, th, filter_edge);
-     return mode;
- }
++                               *angle, mode, tw, th, filter_edge))
++        return mode;
++
+     const pixel *dst_top;
+     if (have_top &&
+         (av1_intra_prediction_edges[mode].needs_top ||
 diff --git a/src/lib.c b/src/lib.c
-index a97ef1f..dab5a7c 100644
+index a97ef1f..7cea77e 100644
 --- a/src/lib.c
 +++ b/src/lib.c
 @@ -221,9 +221,16 @@ COLD int dav1d_open(Dav1dContext **const c_out, const Dav1dSettings *const s) {
@@ -317,7 +322,7 @@ index a97ef1f..dab5a7c 100644
      dav1d_data_props_unref_internal(props);
  }
 +
-+void (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
++int (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
 +
 +typedef struct { Dav1dContext *c; int id; } Av1gpuWorker;
 +static Av1gpuWorker av1gpu_wk[4];

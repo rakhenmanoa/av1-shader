@@ -151,3 +151,6 @@ grâce à `hd_filt.ivf` : toujours vérifier toutes les vidéos.
 | Alléger l'enregistrement des filtres dans le pont (1,7 ms/image en 4K) | 0,5 à 1 ms |
 | Planification : calcul des niveaux et tri dans le pont plutôt que sur le fil GPU (1,9 ms/image en 4K) | jusqu'à 1 ms sur le fil GPU |
 | Joindre la compensation de mouvement et ses résidus | ~0,1 ms GPU |
+| Pas de copie des bords intra pendant le parcours (le crochet de dav1d rend la main avant les copies de pixels) | **fait** |
+| `locate` / `find_src` : division par multiplication (réciproque précalculée) | **fait** |
+| Déblocage, niveaux et CDEF écrits par le pont directement en mémoire GPU (comme les coefficients) : plus de copie sur le fil GPU | **fait** : environ 5 Mo de copies en moins par image 4K |

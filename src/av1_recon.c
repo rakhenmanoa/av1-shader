@@ -29,7 +29,7 @@ typedef struct FrameSet {
     VkBuf bops, bext, bpool, bpix, bac, bcoef, bref, bmask, blf, blev, bcdef, bpix2, blr, bpix3, bup, bout8;
     int have_bup, have_bufs;
     VkBuf *bfin;              /* tampon de la trame finale : bpix, ou bpix2 après le CDEF */
-    VkBuf *cbuf;              /* coefficients prêtés par le pont (sans copie), gardés le temps du GPU */
+    VkBuf *abuf[4];           /* tampons prêtés par le pont (coefficients, déblocage, niveaux, CDEF), gardés le temps du GPU */
     VkBuf bdbg;               /* mesure AV1GPU_CLOCK */
     int clk_pending;
     int o8_w, o8_h;
@@ -64,11 +64,10 @@ struct Av1Recon {
     int poff[3];              /* début de chaque plan dans le tampon de pixels */
     Av1ReconStats st;
     /* tampons de coefficients écrits directement par le pont (av1p1_set_coef_alloc) */
-#define NCPOOL 32
+#define NCPOOL 96
     VkBuf cpool[NCPOOL];
     pthread_mutex_t cpool_mtx;
-    void **adopt_p;
-    size_t *adopt_cap;
+    Av1P1Bufs *adopt;
 };
 
 typedef struct PC {
@@ -179,10 +178,9 @@ void *av1_recon_coef_alloc(void *opaque, void *old, size_t old_bytes, size_t new
     return res;
 }
 
-void av1_recon_adopt_coefs(Av1Recon *r, void **p, size_t *cap4)
+void av1_recon_adopt(Av1Recon *r, Av1P1Bufs *b)
 {
-    r->adopt_p = p;
-    r->adopt_cap = cap4;
+    r->adopt = b;
 }
 
 void av1_recon_destroy(Av1Recon *r)
@@ -369,22 +367,29 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         r->clk_frames++;
         r->F->clk_pending = 0;
     }
-    /* coefficients : si la trame arrive dans un tampon GPU du pont, le garder sans copie ;
-     * le pont reçoit en échange celui de la trame qui occupait cet emplacement (terminée) */
-    VkBuf *cb = &r->F->bcoef;
-    if (r->adopt_p && fr->coefs && *r->adopt_p == (void *)fr->coefs) {
-        pthread_mutex_lock(&r->cpool_mtx);
-        const int k = cpool_find(r, fr->coefs);
-        pthread_mutex_unlock(&r->cpool_mtx);
-        if (k >= 0) {
-            VkBuf *y = r->F->cbuf;
-            r->F->cbuf = cb = &r->cpool[k];
-            *r->adopt_p = y ? y->map : NULL;
-            *r->adopt_cap = y ? (size_t)(y->cap / 4) : 0;
+    /* Tampons écrits par le pont directement en mémoire GPU (coefficients,
+     * déblocage, niveaux, CDEF) : la trame les garde sans copie, et le pont
+     * reçoit en échange ceux de la trame qui occupait cet emplacement (terminée). */
+    VkBuf *cb = &r->F->bcoef, *lfb = &r->F->blf, *levb = &r->F->blev, *cdb = &r->F->bcdef;
+    {
+        static const int idx[4] = { 2, 5, 6, 4 };          /* indices dans Av1P1Bufs */
+        static const size_t elem[4] = { 4, 4, 1, 4 };      /* unité de cap */
+        const void *data[4] = { fr->coefs, fr->lf, fr->lflev, fr->cdef };
+        VkBuf **dst[4] = { &cb, &lfb, &levb, &cdb };
+        for (int a = 0; a < 4 && r->adopt; a++) {
+            void **pp = &r->adopt->p[idx[a]];
+            if (!data[a] || *pp != data[a]) continue;
+            pthread_mutex_lock(&r->cpool_mtx);
+            const int k = cpool_find(r, data[a]);
+            pthread_mutex_unlock(&r->cpool_mtx);
+            if (k < 0) continue;
+            VkBuf *y = r->F->abuf[a];
+            r->F->abuf[a] = *dst[a] = &r->cpool[k];
+            *pp = y ? y->map : NULL;
+            r->adopt->cap[idx[a]] = y ? (size_t)(y->cap / elem[a]) : 0;
         }
     }
-    r->adopt_p = NULL;
-    r->adopt_cap = NULL;
+    r->adopt = NULL;
     memset(&r->st, 0, sizeof(r->st));
     const double t0 = now_us();
 
@@ -589,9 +594,9 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
 
     const double tq2 = now_us();
     if (vk_buf_reserve(vk, &r->F->bmask, (fr->n_mask ? fr->n_mask : 1) * 4) ||
-        vk_buf_reserve(vk, &r->F->blf, (size_t)(64 + (fr->n_lf ? fr->n_lf : 1) * 8) * 4) ||
-        vk_buf_reserve(vk, &r->F->blev, fr->n_lflev ? fr->n_lflev : 4) ||
-        vk_buf_reserve(vk, &r->F->bcdef, (size_t)(fr->n_cdef ? fr->n_cdef : 1) * 32) ||
+        (lfb == &r->F->blf ? vk_buf_reserve(vk, lfb, (size_t)(64 + (fr->n_lf ? fr->n_lf : 1) * 8) * 4) : 0) ||
+        (levb == &r->F->blev ? vk_buf_reserve(vk, levb, fr->n_lflev ? fr->n_lflev : 4) : 0) ||
+        (cdb == &r->F->bcdef ? vk_buf_reserve(vk, cdb, (size_t)(fr->n_cdef ? fr->n_cdef : 1) * 32) : 0) ||
         vk_buf_reserve(vk, &r->F->bpix2, fr->n_cdef ? total * 2 : 4) ||
         vk_buf_reserve(vk, &r->F->blr, (size_t)(fr->n_lr ? fr->n_lr : 1) * 64) ||
         vk_buf_reserve(vk, &r->F->bpix3, fr->n_lr ? total * 2 : 4) ||
@@ -606,7 +611,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     }
     r->F->have_bufs = 1;
     {   /* seul le tampon de la trame finale est relu ; les autres restent en VRAM */
-        VkBuf *down_never[] = { &r->F->bops, &r->F->bext, &r->F->bpool, &r->F->bac, cb, &r->F->bmask, &r->F->blf, &r->F->blev, &r->F->bcdef, &r->F->blr };
+        VkBuf *down_never[] = { &r->F->bops, &r->F->bext, &r->F->bpool, &r->F->bac, cb, &r->F->bmask, lfb, levb, cdb, &r->F->blr };
         for (size_t k = 0; k < sizeof down_never / sizeof *down_never; k++) down_never[k]->no_down = 1;
         r->F->bpix.no_up = 0; r->F->bpix2.no_up = 1; r->F->bpix3.no_up = 1;
         r->F->bpix.no_down = r->F->bpix2.no_down = r->F->bpix3.no_down = 1;
@@ -689,14 +694,17 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     /* déblocage : arêtes verticales d'abord, puis horizontales */
     uint32_t nlf0 = 0;
     if (fr->n_lf) {     /* seuils, puis enregistrements des arêtes verticales, puis horizontales */
-        int32_t *lo = r->F->blf.map;
-        memcpy(lo, fr->lf, 64 * 4);
-        lo += 64;
-        memcpy(lo, &fr->lf[64], (size_t)fr->n_lf * 32);   /* déjà triés par le pont */
+        if (lfb == &r->F->blf) memcpy(lfb->map, fr->lf, (64 + (size_t)fr->n_lf * 8) * 4);   /* déjà triés par le pont */
+        else lfb->size = (64 + (VkDeviceSize)fr->n_lf * 8) * 4;
         nlf0 = (uint32_t)fr->n_lf0;
-        memcpy(r->F->blev.map, fr->lflev, fr->n_lflev);
+        if (levb == &r->F->blev) memcpy(levb->map, fr->lflev, fr->n_lflev);
+        else levb->size = fr->n_lflev ? fr->n_lflev : 4;
+    } else {
+        if (lfb != &r->F->blf) lfb->size = 4;
+        if (levb != &r->F->blev) levb->size = 4;
     }
-    if (fr->n_cdef) memcpy(r->F->bcdef.map, fr->cdef, (size_t)fr->n_cdef * 32);
+    if (cdb == &r->F->bcdef) { if (fr->n_cdef) memcpy(cdb->map, fr->cdef, (size_t)fr->n_cdef * 32); }
+    else cdb->size = fr->n_cdef ? (VkDeviceSize)fr->n_cdef * 32 : 4;
     VkBuf *cbuf = fr->n_cdef ? &r->F->bpix2 : &r->F->bpix;
     r->F->bfin = fr->n_lr ? &r->F->bpix3 : cbuf;
     r->F->bfin->no_down = (r->want_out8 && !r->keep_full) || r->discard;
@@ -715,14 +723,14 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     vk_pipe_bind(vk, &r->lr, blrb);
     VkBuf *bcp2[2] = { cbuf, &r->F->bpix3 };
     vk_pipe_bind(vk, &r->copy2, bcp2);
-    VkBuf *bcd[3] = { &r->F->bcdef, &r->F->bpix, &r->F->bpix2 };
+    VkBuf *bcd[3] = { cdb, &r->F->bpix, &r->F->bpix2 };
     vk_pipe_bind(vk, &r->cdef, bcd);
     VkBuf *bcp[2] = { &r->F->bpix, &r->F->bpix2 };
     vk_pipe_bind(vk, &r->copy, bcp);
     if (n_up) { VkBuf *bu[2] = { &r->F->bup, &r->atlas }; vk_pipe_bind(vk, &r->copyup, bu); }
     VkBuf *brc[2] = { r->F->bfin, &r->atlas };
     vk_pipe_bind(vk, &r->refcopy, brc);
-    VkBuf *bl[3] = { &r->F->blf, &r->F->blev, &r->F->bpix };
+    VkBuf *bl[3] = { lfb, levb, &r->F->bpix };
     vk_pipe_bind(vk, &r->lf, bl);
     VkBuf *bc[6] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
     vk_pipe_bind(vk, &r->comp, bc);

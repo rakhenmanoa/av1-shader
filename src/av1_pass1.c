@@ -65,10 +65,11 @@ typedef struct Bridge {
     uint8_t *lvb;             /* copie des niveaux de déblocage */
     int zeroed;               /* coefficients déjà remis à zéro par build_jobs */
     /* tables d'adresses de la trame en cours (locate, find_src) */
-    struct { const uint8_t *base, *end; uint32_t stride; int slot, pl, id; } sm[21];
+    struct { const uint8_t *base, *end; uint32_t stride; int slot, pl, id; uint64_t rcp; } sm[21];
     int nsm, sm_last;
     const uint8_t *cbase[3], *cend[3];
     uint32_t cstride[3];
+    uint64_t crcp[3];          /* ceil(2^42 / cstride), 0 : division ordinaire */
     int bps_shift;
     size_t lvb_cap;
     void *lfs; size_t lfs_cap;   /* tri des enregistrements de déblocage */
@@ -127,7 +128,7 @@ typedef struct Bridge {
     const void *live[8];      /* image de chacun des 8 emplacements de référence */
 } Bridge;
 
-extern void (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
+extern int (*dav1d_av1gpu_edge_hook)(int, int, int, int, int, int, int, int, int, int, int, int);
 
 /* Pont du fil courant : avec plusieurs fils consommateurs (av1p1_set_workers),
  * chaque fil a son propre pont (état du parcours, tampons de la trame). */
@@ -165,13 +166,16 @@ static void *grow(void *p, size_t *cap, size_t need, size_t elem)
 static Av1P1Realloc coef_re;
 static void *coef_op;
 void av1p1_set_coef_alloc(Av1P1Realloc fn, void *opaque) { coef_re = fn; coef_op = opaque; }
-static void *grow_coefs(void *p, size_t *cap, size_t need)
+/* Tampons lus par le GPU (coefficients, déblocage, niveaux, CDEF) : alloués
+ * par le crochet quand il est installé (mémoire Vulkan, sans copie) ;
+ * cap en éléments de elem octets. */
+static void *grow_gpu(void *p, size_t *cap, size_t need, size_t elem)
 {
-    if (!coef_re) return grow(p, cap, need, 4);
+    if (!coef_re) return grow(p, cap, need, elem);
     if (need <= *cap) return p;
-    size_t n = *cap ? *cap : 1024;
+    size_t n = *cap ? *cap : (65536 + elem - 1) / elem;
     while (n < need) n *= 2;
-    p = coef_re(coef_op, p, *cap * 4, n * 4);
+    p = coef_re(coef_op, p, *cap * elem, n * elem);
     if (!p) abort();
     *cap = n;
     return p;
@@ -196,7 +200,7 @@ static int locate(const Dav1dFrameContext *f, const void *dst, int *plane, int *
         if (d >= br->cbase[pl] && d < br->cend[pl]) {
             const uint32_t off = (uint32_t)(d - br->cbase[pl]);
             *plane = pl;
-            *y = (int)(off / br->cstride[pl]);
+            *y = br->crcp[pl] ? (int)(((uint64_t)off * br->crcp[pl]) >> 42) : (int)(off / br->cstride[pl]);
             *x = (int)((off - (uint32_t)*y * br->cstride[pl]) >> br->bps_shift);
             return 1;
         }
@@ -234,11 +238,13 @@ static void record(int tx, int txtp, void *dst, void *cf, int eob)
     o->mode = tx; o->angle = txtp; o->a = eob;
 }
 
-static void edge_hook(int x, int hl, int y, int ht, int w, int h, int ef, int angle,
-                      int mode, int tw, int th, int fe)
+/* rend 1 : dav1d peut sauter la copie des pixels de bord (parcours seulement) */
+static int edge_hook(int x, int hl, int y, int ht, int w, int h, int ef, int angle,
+                     int mode, int tw, int th, int fe)
 {
-    if (!g_walking) return;
+    if (!g_walking) return 0;
     g_br->pend = (Pend){ 1, x, hl, y, ht, w, h, ef, angle, mode, tw, th, fe };
+    return !(g_br->flags & AV1P1_CAPTURE);
 }
 
 static void fill_edge(Bridge *br, Av1Op *o, int px, int py)
@@ -345,7 +351,8 @@ static int find_src(Bridge *br, const Dav1dFrameContext *f, const uint8_t *src,
     const uint32_t off = (uint32_t)(src - br->sm[k].base);
     *id = br->sm[k].id;
     *pl_out = br->sm[k].pl;
-    *sy = (int)(off / br->sm[k].stride);
+    /* division par multiplication : exacte tant que off * stride < 2^42 */
+    *sy = br->sm[k].rcp ? (int)(((uint64_t)off * br->sm[k].rcp) >> 42) : (int)(off / br->sm[k].stride);
     *sx = (int)((off - (uint32_t)*sy * br->sm[k].stride) >> br->bps_shift);
     return *id >= 0;
 }
@@ -361,6 +368,8 @@ static void build_addr_maps(Bridge *br, const Dav1dFrameContext *f)
         br->cbase[pl] = f->cur.data[pl];
         br->cend[pl] = f->cur.data[pl] ? (const uint8_t *)f->cur.data[pl] + stride * rows : NULL;
         br->cstride[pl] = (uint32_t)stride;
+        br->crcp[pl] = stride > 0 && (uint64_t)stride * stride * rows < (1ull << 42) ?
+            ((1ull << 42) + (uint64_t)stride - 1) / (uint64_t)stride : 0;
     }
     br->nsm = 0;
     br->sm_last = 0;
@@ -375,6 +384,9 @@ static void build_addr_maps(Bridge *br, const Dav1dFrameContext *f)
             br->sm[br->nsm].base = base;
             br->sm[br->nsm].end = base + stride * rows;
             br->sm[br->nsm].stride = (uint32_t)stride;
+            /* ceil(2^42 / stride), si la division par multiplication reste exacte sur tout le plan */
+            br->sm[br->nsm].rcp = (uint64_t)stride * stride * rows < (1ull << 42) ?
+                ((1ull << 42) + (uint64_t)stride - 1) / (uint64_t)stride : 0;
             br->sm[br->nsm].slot = slot;
             br->sm[br->nsm].pl = pl;
             br->sm[br->nsm].id = -2;
@@ -468,10 +480,7 @@ static void lf_rec(int dir, int uv, void *dst, const uint32_t *vmask, const uint
     if (!locate(f, dst, &pl, &x0, &y0)) { unsup(UK_OTHER); return; }
     const unsigned vm = vmask[0] | vmask[1] | (uv ? 0 : vmask[2]);
     if (!vm) return;
-    if (br->lfe_n + 8 > br->lfe_cap) {
-        br->lfe_cap = br->lfe_cap ? br->lfe_cap * 2 : 1 << 14;
-        br->lfe = realloc(br->lfe, br->lfe_cap * sizeof(int32_t));
-    }
+    if (br->lfe_n + 8 > br->lfe_cap) br->lfe = grow_gpu(br->lfe, &br->lfe_cap, br->lfe_n + 8, 4);
     if (br->lfe_n == 0) {          /* seuils de la trame, en tête */
         for (int L = 0; L < 64; L++) br->lfe[L] = lut->e[L] | (lut->i[L] << 8);
         br->lfe_n = 64;
@@ -509,10 +518,7 @@ static void cdef_rec(int w, int h, void *dst, int pri, int sec, int damping, int
     int pl, x, y;
     if (!locate(br->cur_f, dst, &pl, &x, &y)) { unsup(UK_OTHER); return; }
     const Dav1dFrameContext *f = br->cur_f;
-    if (br->cdefe_n + 8 > br->cdefe_cap) {
-        br->cdefe_cap = br->cdefe_cap ? br->cdefe_cap * 2 : 1 << 16;
-        br->cdefe = realloc(br->cdefe, br->cdefe_cap * sizeof(int32_t));
-    }
+    if (br->cdefe_n + 8 > br->cdefe_cap) br->cdefe = grow_gpu(br->cdefe, &br->cdefe_cap, br->cdefe_n + 8, 4);
     int32_t *e = &br->cdefe[br->cdefe_n];
     br->cdefe_n += 8;
     e[0] = x; e[1] = y; e[2] = pl;
@@ -526,10 +532,7 @@ static void cdef_rec(int w, int h, void *dst, int pri, int sec, int damping, int
 static void cdef_put(Bridge *br, int x, int y, int pl, int w, int h, int pri, int sec, int damping, int edges)
 {
     const Dav1dFrameContext *f = br->cur_f;
-    if (br->cdefe_n + 8 > br->cdefe_cap) {
-        br->cdefe_cap = br->cdefe_cap ? br->cdefe_cap * 2 : 1 << 16;
-        br->cdefe = realloc(br->cdefe, br->cdefe_cap * sizeof(int32_t));
-    }
+    if (br->cdefe_n + 8 > br->cdefe_cap) br->cdefe = grow_gpu(br->cdefe, &br->cdefe_cap, br->cdefe_n + 8, 4);
     int32_t *e = &br->cdefe[br->cdefe_n];
     br->cdefe_n += 8;
     e[0] = x; e[1] = y; e[2] = pl;
@@ -1147,7 +1150,7 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
         const int cnt = imin(av1p1_tx_w(r->tx), 32) * imin(av1p1_tx_h(r->tx), 32);
         if (compact) {
             /* jusqu'au dernier coefficient non nul (ordre de stockage) */
-            br->coefs = grow_coefs(br->coefs, &br->coefs_cap, (ncf + cnt) * esz / 4 + 1);
+            br->coefs = grow_gpu(br->coefs, &br->coefs_cap, (ncf + cnt) * esz / 4 + 1, 4);
             /* borne déduite de eob : position de stockage maximale parmi les indices
              * de parcours 0..eob (dav1d n'écrit que là) ; pas de relecture des zéros */
             const int last = r->eob >= 0 ? coef_bound(r->tx, r->txtp, r->eob) : 0;
@@ -1169,7 +1172,7 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
             ncf += last;
             continue;
         }
-        br->coefs = grow_coefs(br->coefs, &br->coefs_cap, ncf + cnt);
+        br->coefs = grow_gpu(br->coefs, &br->coefs_cap, ncf + cnt, 4);
         int32_t *dst = br->coefs + ncf;
         if (hbd) memcpy(dst, r->cf, (size_t)cnt * 4);
         else { const int16_t *s = r->cf; for (int k = 0; k < cnt; k++) dst[k] = s[k]; }
@@ -1339,7 +1342,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     if (br->fr.n_lf) {             /* niveaux copiés : dav1d les réutilise pour la trame suivante */
         const size_t lb = (size_t)f->sb128w * f->sb128h * 32 * 32 * 2;
         const size_t n = (2 * lb + 3 + 3) & ~(size_t)3;
-        br->lvb = grow(br->lvb, &br->lvb_cap, n, 1);
+        br->lvb = grow_gpu(br->lvb, &br->lvb_cap, n, 1);
         memcpy(br->lvb, f->lf.level[0], 2 * lb + 3);
         br->fr.lflev = br->lvb;
         br->fr.n_lflev = n;

@@ -408,7 +408,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
         prev_key = fr->cur_key;
     }
     const double t_r0 = tnow();
-    if (cons_item) av1_recon_adopt_coefs(c->rec, &cons_item->bufs.p[2], &cons_item->bufs.cap[2]);
+    if (cons_item) av1_recon_adopt(c->rec, &cons_item->bufs);
     if (av1_recon_frame(c->rec, fr)) { fprintf(stderr, "échec de la reconstruction\n"); exit(1); }
     T_rec += tnow() - t_r0;
     const Av1ReconStats *st = av1_recon_stats(c->rec);

@@ -22,12 +22,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr);
 
 /* Coefficients sans copie : av1_recon_coef_alloc (opaque = r) s'installe avec
  * av1p1_set_coef_alloc ; le pont écrit alors dans des tampons Vulkan. Juste avant
- * av1_recon_frame, le consommateur passe l'emplacement du pointeur (Av1P1Bufs.p[2],
- * .cap[2]) : la trame garde ce tampon le temps du GPU et l'emplacement reçoit
- * en échange un tampon libre. À n'utiliser que si le pont ne réécrit pas ce
+ * av1_recon_frame, le consommateur passe les tampons de l'élément (Av1P1Bufs) :
+ * la trame garde ceux du pont (coefficients, déblocage, niveaux, CDEF) le temps
+ * du GPU et l'élément reçoit en échange des tampons libres. À n'utiliser que si le pont ne réécrit pas ce
  * tampon avant de le récupérer par av1p1_swap_buffers (mode file). */
 void *av1_recon_coef_alloc(void *opaque, void *old, size_t old_bytes, size_t new_bytes);
-void av1_recon_adopt_coefs(Av1Recon *r, void **p, size_t *cap4);
+void av1_recon_adopt(Av1Recon *r, Av1P1Bufs *b);
 
 /* Oublie la référence enregistrée pour cette image dav1d (trame non reconstruite par le GPU) */
 void av1_recon_invalidate(Av1Recon *r, const void *key);
