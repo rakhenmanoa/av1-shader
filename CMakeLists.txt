@@ -18,7 +18,7 @@ set(AV1GPU_TSIZE "" CACHE STRING "taille de T (entiers) imposée au shader fusio
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
   set(tdef)
-  if(AV1GPU_TSIZE AND (s STREQUAL "recon_fused" OR s STREQUAL "recon_inter"))
+  if(AV1GPU_TSIZE AND (s STREQUAL "recon_fused" OR s STREQUAL "recon_inter" OR s STREQUAL "itx"))
     set(tdef -DTSIZE=${AV1GPU_TSIZE})
   endif()
   add_custom_command(
@@ -39,7 +39,7 @@ endforeach()
 set(out ${CMAKE_BINARY_DIR}/recon_resid_spv.h)
 add_custom_command(
   OUTPUT ${out}
-  COMMAND ${GLSLANG} -V --target-env vulkan1.1 -DRECON=1 --vn recon_resid_spv
+  COMMAND ${GLSLANG} -V --target-env vulkan1.1 -DRECON=1 $<$<BOOL:${AV1GPU_TSIZE}>:-DTSIZE=${AV1GPU_TSIZE}> --vn recon_resid_spv
           -o ${out} ${CMAKE_SOURCE_DIR}/shaders/itx.comp
   DEPENDS ${CMAKE_SOURCE_DIR}/shaders/itx.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_split.glsl
   COMMENT "Compilation du shader itx.comp (reconstruction)")
