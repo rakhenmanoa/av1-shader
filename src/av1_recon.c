@@ -495,6 +495,15 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             map_set(m, o->x, o->y, o->x + o->w, o->y + o->h, level[i]);
     }
 
+    if (getenv("AV1GPU_PLAN_DUMP")) {   /* diagnostic : niveau de chaque opération de la 1re trame, plan luma */
+        static int dumped;
+        if (!dumped++) {
+            for (int i = 0; i < n; i++)
+                if (ops[i].plane == 0)
+                    fprintf(stderr, "PLAN op %3d kind %d (%3d,%3d) %2dx%-2d niveau %2d classe %d joint %d flags %d\n",
+                            i, ops[i].kind, ops[i].x, ops[i].y, ops[i].w, ops[i].h, level[i], cls[i], partner[i], ops[i].flags);
+        }
+    }
     if (getenv("AV1GPU_LVLSTAT")) {   /* composition des niveaux étroits (< 16 opérations) */
         static long kc[7], px[7], nlev, nfr;
         int *cnt = calloc((size_t)maxl + 1, sizeof(int));
