@@ -11,11 +11,18 @@
  * puis la passe verticale la lit.
  */
 #ifndef FUSED
+#ifndef PIX_Q
+#ifdef PIX_COHERENT
+#define PIX_Q coherent
+#else
+#define PIX_Q
+#endif
+#endif
 layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
-layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
+layout(std430, set = 0, binding = 2) PIX_Q buffer Pix { uint16_t pix[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Ext { int extv[]; };   // e[] des opérations (warp)
 
 layout(push_constant) uniform PC {

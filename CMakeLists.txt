@@ -15,12 +15,16 @@ set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf rec
 set(SPV_HEADERS)
 # Diagnostic : -DAV1GPU_TSIZE=8192 gonfle la mémoire partagée du shader fusionné (un workgroup par unité)
 set(AV1GPU_TSIZE "" CACHE STRING "taille de T (entiers) imposée au shader fusionné")
+option(AV1GPU_COHERENT "diagnostic : tampon de pixels déclaré coherent" OFF)
 set(AV1GPU_TFILL "" CACHE STRING "diagnostic : valeur dont T est rempli au début de chaque workgroup (fused, inter)")
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
   set(tdef)
   if(AV1GPU_TSIZE AND (s STREQUAL "recon_fused" OR s STREQUAL "recon_inter" OR s STREQUAL "itx" OR s STREQUAL "recon_mc" OR s STREQUAL "recon_comp"))
     set(tdef -DTSIZE=${AV1GPU_TSIZE})
+  endif()
+  if(AV1GPU_COHERENT)
+    list(APPEND tdef -DPIX_COHERENT=1)
   endif()
   if(AV1GPU_TFILL STREQUAL "")
   elseif(s STREQUAL "recon_fused" OR s STREQUAL "recon_inter")
@@ -44,7 +48,7 @@ endforeach()
 set(out ${CMAKE_BINARY_DIR}/recon_resid_spv.h)
 add_custom_command(
   OUTPUT ${out}
-  COMMAND ${GLSLANG} -V --target-env vulkan1.1 -DRECON=1 $<$<BOOL:${AV1GPU_TSIZE}>:-DTSIZE=${AV1GPU_TSIZE}> --vn recon_resid_spv
+  COMMAND ${GLSLANG} -V --target-env vulkan1.1 -DRECON=1 $<$<BOOL:${AV1GPU_COHERENT}>:-DPIX_COHERENT=1> $<$<BOOL:${AV1GPU_TSIZE}>:-DTSIZE=${AV1GPU_TSIZE}> --vn recon_resid_spv
           -o ${out} ${CMAKE_SOURCE_DIR}/shaders/itx.comp
   DEPENDS ${CMAKE_SOURCE_DIR}/shaders/itx.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_split.glsl
   COMMENT "Compilation du shader itx.comp (reconstruction)")

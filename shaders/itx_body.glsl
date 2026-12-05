@@ -1,4 +1,11 @@
 #ifndef FUSED
+#ifndef PIX_Q
+#ifdef PIX_COHERENT
+#define PIX_Q coherent
+#else
+#define PIX_Q
+#endif
+#endif
 layout(local_size_x = 64) in;
 #endif
 #ifndef WG_X
@@ -14,7 +21,7 @@ layout(local_size_x = 64) in;
 #ifndef FUSED
 layout(std430, set = 0, binding = 0) readonly buffer Ops   { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer Coefs { int coef[]; };
-layout(std430, set = 0, binding = 2) buffer Pix { uint16_t pix[]; };
+layout(std430, set = 0, binding = 2) PIX_Q buffer Pix { uint16_t pix[]; };
 
 layout(push_constant) uniform PC {
     int bitdepth_max;
