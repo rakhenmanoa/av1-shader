@@ -150,7 +150,7 @@ void run1d(int lsz, int type, int c, int stride, int mn, int mx)
 // dcv : valeur DC (use_dc) ou T[i] arrondi.
 void put_all(TxBlock b, int lw, int n, int dcv, bool use_dc)
 {
-    int w = 4 << lw, P = w + 1;
+    int w = 4 << lw, P = w < 64 ? w + 1 : w;   // 64 : pas de 64 pour tenir dans 4096 entiers (16 Ko)
     int tid = int(gl_LocalInvocationID.x);
     for (int i0 = tid; i0 < n; i0 += 512) {
 #ifdef RECON
@@ -258,7 +258,7 @@ void main()
 
     // T : lignes de pas P = w + 1 (une case de plus) pour que des lignes
     // différentes ne tombent pas dans le même banc de mémoire partagée.
-    int P = w + 1;
+    int P = w < 64 ? w + 1 : w;
     // Coefficients dans T (disposition coef[y + x * sh] -> T[y * P + x]) : zéros
     // partout, puis seulement les coefficients possiblement non nuls (ncoef),
     // répartis sur les 64 invocations, 4 lectures lancées ensemble
