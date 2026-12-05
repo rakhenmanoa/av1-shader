@@ -96,8 +96,31 @@ int vk_init(VkCtx *ctx, int verbose)
                                                  .storageBuffer16BitAccess = ctx->has_s16 };
     /* horloge des shaders : seulement pour la mesure AV1GPU_CLOCK */
     VkPhysicalDeviceShaderClockFeaturesKHR clk = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR };
-    const char *exts[1];
+    const char *exts[2];
     uint32_t next = 0;
+    /* AV1GPU_SUBGROUP=N : taille de sous-groupe imposée aux pipelines (VK_EXT_subgroup_size_control) */
+    VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sgc = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT };
+    ctx->req_sg = 0;
+    {
+        const char *e = getenv("AV1GPU_SUBGROUP");
+        if (e && atoi(e) > 0) {
+            uint32_t ne = 0;
+            int ok = 0;
+            vkEnumerateDeviceExtensionProperties(ctx->phys, NULL, &ne, NULL);
+            VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof(*ep));
+            vkEnumerateDeviceExtensionProperties(ctx->phys, NULL, &ne, ep);
+            for (uint32_t i = 0; i < ne; i++)
+                if (!strcmp(ep[i].extensionName, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)) ok = 1;
+            free(ep);
+            if (ok) {
+                sgc.subgroupSizeControl = VK_TRUE;
+                sgc.pNext = s16.pNext;
+                s16.pNext = &sgc;
+                exts[next++] = VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME;
+                ctx->req_sg = (uint32_t)atoi(e);
+            } else fprintf(stderr, "AV1GPU_SUBGROUP : extension absente, ignoré\n");
+        }
+    }
     if (getenv("AV1GPU_CLOCK")) {
         uint32_t ne = 0;
         vkEnumerateDeviceExtensionProperties(ctx->phys, NULL, &ne, NULL);
@@ -297,10 +320,15 @@ int vk_pipe_create(VkCtx *ctx, VkPipe *p, const uint32_t *spirv, size_t spirv_by
     };
     VKCHECK(vkCreatePipelineLayout(ctx->dev, &plci, NULL, &p->layout));
 
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT rsg = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT,
+        .requiredSubgroupSize = ctx->req_sg,
+    };
     VkComputePipelineCreateInfo cpci = {
         .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage = {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .pNext = ctx->req_sg ? &rsg : NULL,
             .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = p->module, .pName = "main",
         },
         .layout = p->layout,

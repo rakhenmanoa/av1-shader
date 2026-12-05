@@ -30,6 +30,7 @@ typedef struct VkCtx {
     int use_staging;
     int has_s16;               /* storageBuffer16BitAccess */
     int has_clock;             /* VK_KHR_shader_clock (mesure AV1GPU_CLOCK) */
+    uint32_t req_sg;           /* AV1GPU_SUBGROUP : taille de sous-groupe imposée (0 = défaut) */
 } VkCtx;
 
 typedef struct VkBuf {
