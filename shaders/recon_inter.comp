@@ -24,7 +24,9 @@
  * workgroup l'ajoute aussitôt : la paire ne coûte qu'un niveau.
  */
 #define FUSED 1
+#ifndef TSIZE
 #define TSIZE 2048   /* bandes de lignes des filtres 2D */
+#endif
 #define RECON 1
 #define OPSTRIDE 16
 layout(local_size_x = 64) in;
