@@ -15,11 +15,16 @@ set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf rec
 set(SPV_HEADERS)
 # Diagnostic : -DAV1GPU_TSIZE=8192 gonfle la mémoire partagée du shader fusionné (un workgroup par unité)
 set(AV1GPU_TSIZE "" CACHE STRING "taille de T (entiers) imposée au shader fusionné")
+set(AV1GPU_TFILL "" CACHE STRING "diagnostic : valeur dont T est rempli au début de chaque workgroup (fused, inter)")
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
   set(tdef)
   if(AV1GPU_TSIZE AND (s STREQUAL "recon_fused" OR s STREQUAL "recon_inter" OR s STREQUAL "itx" OR s STREQUAL "recon_mc" OR s STREQUAL "recon_comp"))
     set(tdef -DTSIZE=${AV1GPU_TSIZE})
+  endif()
+  if(AV1GPU_TFILL STREQUAL "")
+  elseif(s STREQUAL "recon_fused" OR s STREQUAL "recon_inter")
+    list(APPEND tdef -DTFILL=${AV1GPU_TFILL})
   endif()
   add_custom_command(
     OUTPUT ${out}

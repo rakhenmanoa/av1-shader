@@ -137,6 +137,10 @@ shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx 
 
 void main()
 {
+#ifdef TFILL
+    for (int tf = int(gl_LocalInvocationID.x); tf < TSIZE; tf += 64) T[tf] = TFILL;
+    barrier();
+#endif
     uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     if (wg < fpc.pred_wg) {
         pc_pred = PredPC(fpc.bitdepth_max, fpc.pred_base, fpc.pred_count, 0,
