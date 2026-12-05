@@ -456,9 +456,34 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
                             const Av1Op *o = &fr->ops[i];
                             if (o->plane == 0 && o->x >= 64 && o->x < 192 && o->y >= 0 && o->y < 128)
                                 fprintf(stderr, "      [%d] k%d (%d,%d) %dx%d\n", i, o->kind, o->x, o->y, o->w, o->h);
-                            if (o->plane == p && x >= o->x && x < o->x + o->w && y >= o->y && y < o->y + o->h)
+                            if (o->plane == p && x >= o->x && x < o->x + o->w && y >= o->y && y < o->y + o->h) {
                                 fprintf(stderr, "    op %d kind %d mode %d (%d,%d) %dx%d angle %d flags %d tile %d,%d\n",
                                         i, o->kind, o->mode, o->x, o->y, o->w, o->h, o->angle, o->flags, o->tile_w4, o->tile_h4);
+                                /* contenu : lignes y0, milieu et dernière, 12 premiers pixels (gpu / dav1d), + bords */
+                                const int rows[3] = { o->y, o->y + o->h / 2, o->y + o->h - 1 };
+                                for (int r = 0; r < 3; r++) {
+                                    const uint8_t *rr = fr->ref_data[p] + (ptrdiff_t)rows[r] * fr->ref_stride[p];
+                                    fprintf(stderr, "      ligne %d gpu :", rows[r]);
+                                    for (int k = 0; k < 12 && o->x + k < o->x + o->w; k++) fprintf(stderr, " %u", av1_recon_pixel(c->rec, p, o->x + k, rows[r]));
+                                    fprintf(stderr, "\n      ligne %d dav :", rows[r]);
+                                    for (int k = 0; k < 12 && o->x + k < o->x + o->w; k++) fprintf(stderr, " %u", fr->seq->hbd ? ((const uint16_t *)rr)[o->x + k] : rr[o->x + k]);
+                                    fprintf(stderr, "\n");
+                                }
+                                if (o->y > 0) {
+                                    const uint8_t *rr = fr->ref_data[p] + (ptrdiff_t)(o->y - 1) * fr->ref_stride[p];
+                                    fprintf(stderr, "      haut (y-1) gpu/dav :");
+                                    for (int k = 0; k < 6; k++) fprintf(stderr, " %u/%u", av1_recon_pixel(c->rec, p, o->x + k, o->y - 1), fr->seq->hbd ? ((const uint16_t *)rr)[o->x + k] : rr[o->x + k]);
+                                    fprintf(stderr, "\n");
+                                }
+                                if (o->x > 0) {
+                                    fprintf(stderr, "      gauche (x-1) gpu/dav :");
+                                    for (int k = 0; k < 6; k++) {
+                                        const uint8_t *rr = fr->ref_data[p] + (ptrdiff_t)(o->y + k) * fr->ref_stride[p];
+                                        fprintf(stderr, " %u/%u", av1_recon_pixel(c->rec, p, o->x - 1, o->y + k), fr->seq->hbd ? ((const uint16_t *)rr)[o->x - 1] : rr[o->x - 1]);
+                                    }
+                                    fprintf(stderr, "\n");
+                                }
+                            }
                         }
                     }
                     if (c->verbose && bad == 0)
