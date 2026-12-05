@@ -793,8 +793,9 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             const uint32_t ncp = start[NCLS * l + 4] - start[NCLS * l + 3];
             /* AV1GPU_MAXWG=k (diagnostic) : au plus k workgroups par dispatch, barrière entre chaque lot */
             static int maxwg = -1;
+            static int padwg = 0;   /* AV1GPU_PADWG=n : n workgroupes vides ajoutés à chaque dispatch du mode MAXWG */
             static const char *maxwg_only = NULL;   /* AV1GPU_MAXWG_ONLY=pmrc : classes plafonnées (défaut : toutes) */
-            if (maxwg < 0) { const char *e = getenv("AV1GPU_MAXWG"); maxwg = e ? atoi(e) : 0; maxwg_only = getenv("AV1GPU_MAXWG_ONLY"); }
+            if (maxwg < 0) { const char *e = getenv("AV1GPU_MAXWG"); maxwg = e ? atoi(e) : 0; maxwg_only = getenv("AV1GPU_MAXWG_ONLY"); const char *pe = getenv("AV1GPU_PADWG"); padwg = pe ? atoi(pe) : 0; }
             if (maxwg > 0) {
                 const uint32_t cn[4] = { np, nmc, nres, ncp };
                 for (int c = 0; c < 4; c++) {
@@ -808,7 +809,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                         q.i[10 + c * 2 + (c ? 1 : 0)] = (int32_t)cnt;                        /* nombre */
                         if (c == 0) q.i[11] = (int32_t)cnt;                                  /* workgroups de prédiction */
                         pcs[ns] = q;
-                        steps[ns] = (VkStep){ &r->fused, NULL, cnt, 1, 1 };
+                        steps[ns] = (VkStep){ &r->fused, NULL, cnt + (uint32_t)padwg, 1, 1 };
                         steps[ns].aux = (int)cnt;
                         ns++;
                     }
