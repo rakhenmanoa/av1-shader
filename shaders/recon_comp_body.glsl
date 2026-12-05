@@ -57,8 +57,8 @@ int S(int x, int y)
     return int(uint(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_cw + clamp(g_sx + x, 0, g_cw - 1)]));
 }
 
-const int F2D_H[9] = int[](0, 0, 0, 2, 2, 2, 1, 1, 1);
-const int F2D_V[9] = int[](0, 1, 2, 0, 1, 2, 0, 1, 2);
+ int F2D_H[9] = int[](0, 0, 0, 2, 2, 2, 1, 1, 1);
+ int F2D_V[9] = int[](0, 1, 2, 0, 1, 2, 0, 1, 2);
 
 int filter_base(int type, int m, int small)
 {
