@@ -13,11 +13,17 @@ find_program(GLSLANG glslangValidator REQUIRED)
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
 set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_out8 recon_fused recon_inter recon_fused_clk recon_lfm recon_cdefm)
 set(SPV_HEADERS)
+# Diagnostic : -DAV1GPU_TSIZE=8192 gonfle la mémoire partagée du shader fusionné (un workgroup par unité)
+set(AV1GPU_TSIZE "" CACHE STRING "taille de T (entiers) imposée au shader fusionné")
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
+  set(tdef)
+  if(AV1GPU_TSIZE AND s STREQUAL "recon_fused")
+    set(tdef -DTSIZE=${AV1GPU_TSIZE})
+  endif()
   add_custom_command(
     OUTPUT ${out}
-    COMMAND ${GLSLANG} -V --target-env vulkan1.1 --vn ${s}_spv
+    COMMAND ${GLSLANG} -V --target-env vulkan1.1 ${tdef} --vn ${s}_spv
             -o ${out} ${CMAKE_SOURCE_DIR}/shaders/${s}.comp
     DEPENDS ${CMAKE_SOURCE_DIR}/shaders/${s}.comp ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl
             ${CMAKE_SOURCE_DIR}/shaders/msac.glsl ${CMAKE_SOURCE_DIR}/shaders/ipred.glsl
