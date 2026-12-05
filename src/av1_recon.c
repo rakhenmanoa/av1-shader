@@ -821,7 +821,17 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             }
             continue;
         }
-        if (np) {
+        static int oneop = -1;   /* AV1GPU_ONEOP=1 : une opération par dispatch, barrière entre chacune (diagnostic) */
+        if (oneop < 0) oneop = getenv("AV1GPU_ONEOP") != NULL;
+        if (np && oneop) {
+            for (uint32_t k = 0; k < np; k++) {
+                if (ns + 4 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+                pcs[ns] = (PC){ { bdmax, (int32_t)(start[NCLS * l] + k), 1, 0,
+                                  r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2], 0, 0 } };
+                steps[ns] = (VkStep){ &r->pred, NULL, 1, 1, 1 };
+                ns++;
+            }
+        } else if (np) {
             pcs[ns] = (PC){ { bdmax, (int32_t)start[NCLS * l], (int32_t)np, 0,
                               r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2], 0, 0 } };
             steps[ns] = (VkStep){ &r->pred, NULL, (np + 63) / 64, 1, 1 };
@@ -831,8 +841,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             const uint32_t cnt_all = start[NCLS * l + cls + 1] - start[NCLS * l + cls];
             const uint32_t first = start[NCLS * l + cls];
             VkPipe *pp = cls == 1 ? &r->mc : cls == 2 ? &r->resid : &r->comp;
-            for (uint32_t done = 0; done < cnt_all; done += 65535) {
-                const uint32_t cnt = cnt_all - done < 65535 ? cnt_all - done : 65535;
+            for (uint32_t done = 0; done < cnt_all; done += oneop ? 1 : 65535) {
+                const uint32_t cnt = oneop ? 1 : cnt_all - done < 65535 ? cnt_all - done : 65535;
                 if (ns + 2 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
                 pcs[ns] = (PC){ { bdmax, (int32_t)(first + done),
                                   r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
@@ -841,7 +851,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                 ns++;
             }
         }
-        if (!getenv("AV1GPU_ALLBAR"))
+        if (!getenv("AV1GPU_ALLBAR") && !oneop)
             for (size_t k = lvl_first + 1; k < ns; k++) steps[k].nobar = 1;
     }
     for (int pass = 0; pass < 2 && fr->lf_masks && fr->n_lf; pass++) {
