@@ -859,12 +859,14 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     }
     if (fr->n_cdef) {
         if (ns + 4 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
-        pcs[ns] = (PC){ { (int32_t)total, 0, 0 } };
-        steps[ns] = (VkStep){ &r->copy, NULL, 4096, 1, 1 };
-        ns++;
-        if (fr->cdef_masks) {   /* une position 8x8 luma par plan et par workgroup */
+        if (!fr->cdef_masks) {
+            pcs[ns] = (PC){ { (int32_t)total, 0, 0 } };
+            steps[ns] = (VkStep){ &r->copy, NULL, 4096, 1, 1 };
+            ns++;
+        }
+        if (fr->cdef_masks) {   /* un superbloc 64x64 par workgroup ; recopie des blocs non filtrés dans le shader */
             const int *q = fr->cdef_p;
-            const uint32_t wg = (uint32_t)((q[0] + 1) >> 1) * (uint32_t)((q[1] + 1) >> 1) * (q[3] ? 3u : 1u);
+            const uint32_t wg = (uint32_t)((q[0] + 15) >> 4) * (uint32_t)((q[1] + 15) >> 4);
             const uint32_t gx = wg < 65535 ? wg : 65535, gy = (wg + gx - 1) / gx;
             pcs[ns] = (PC){ { bdmax, r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
                               q[0], q[1], q[2], q[3], q[4] } };

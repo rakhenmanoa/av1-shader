@@ -23,25 +23,9 @@ int g_ro, g_st;
 
 int px_at(int x, int y) { return int(uint(inp[g_ro + y * g_st + x])); }
 
-// cdef_find_dir_c sur le bloc luma 8x8 en (lx, ly)
-void find_dir(int lo, int lst, int lx, int ly, int bm8)
+// coûts de cdef_find_dir_c à partir des sommes ; renvoie direction et variance
+uvec2 dir_costs(int hv0[8], int hv1[8], int d0[15], int d1[15], int a0[11], int a1[11], int a2[11], int a3[11])
 {
-    int hv0[8], hv1[8], d0[15], d1[15], a0[11], a1[11], a2[11], a3[11];
-    for (int i = 0; i < 8; i++) { hv0[i] = 0; hv1[i] = 0; }
-    for (int i = 0; i < 15; i++) { d0[i] = 0; d1[i] = 0; }
-    for (int i = 0; i < 11; i++) { a0[i] = 0; a1[i] = 0; a2[i] = 0; a3[i] = 0; }
-    for (int y = 0; y < 8; y++)
-        for (int x = 0; x < 8; x++) {
-            int px = (int(uint(inp[lo + (ly + y) * lst + lx + x])) >> bm8) - 128;
-            d0[y + x] += px;
-            a0[y + (x >> 1)] += px;
-            hv0[y] += px;
-            a1[3 + y - (x >> 1)] += px;
-            d1[7 + y - x] += px;
-            a2[3 - (y >> 1) + x] += px;
-            hv1[x] += px;
-            a3[(y >> 1) + x] += px;
-        }
     uint cost[8];
     for (int i = 0; i < 8; i++) cost[i] = 0u;
     for (int n = 0; n < 8; n++) {
@@ -77,51 +61,59 @@ void find_dir(int lo, int lst, int lx, int ly, int bm8)
     uint bc = cost[0];
     for (int n = 1; n < 8; n++)
         if (cost[n] > bc) { bc = cost[n]; best = n; }
-    sh_dir = best;
-    sh_var = (bc - cost[best ^ 4]) >> 10;
+    return uvec2(uint(best), (bc - cost[best ^ 4]) >> 10);
 }
 
-// filtre un bloc ; appelé en flot uniforme sur tout le workgroup (barrière)
-void cdef_apply(int bx, int by, int plane, int w, int h, int ssh, int ssv, int i422,
-                int pri, int sec, int damping, int edges, int bm8, int ro, int st)
+// cdef_find_dir_c sur le bloc luma 8x8 en (lx, ly), un seul fil
+void find_dir(int lo, int lst, int lx, int ly, int bm8)
 {
-    g_ro = ro; g_st = st;
-    if (gl_LocalInvocationID.x == 0u) {
-        sh_dir = 0; sh_var = 0u;
-        if (pri != 0) find_dir(pc.poff0, pc.pst0, bx << ssh, by << ssv, bm8);
-    }
-    barrier();
-
-    int dir = 0;
-    int p = pri;
-    if (pri != 0) {
-        dir = sh_dir;
-        if (plane == 0) {
-            // adjust_strength
-            uint var = sh_var;
-            if (var == 0u) p = 0;
-            else {
-                int i = (var >> 6) != 0u ? min(ulog2(var >> 6), 12) : 0;
-                p = (pri * (4 + i) + 8) >> 4;
-            }
-        } else if (i422 != 0) {
-            const int uvd[8] = int[](7, 0, 2, 4, 5, 6, 6, 6);
-            dir = uvd[dir];
+    int hv0[8], hv1[8], d0[15], d1[15], a0[11], a1[11], a2[11], a3[11];
+    for (int i = 0; i < 8; i++) { hv0[i] = 0; hv1[i] = 0; }
+    for (int i = 0; i < 15; i++) { d0[i] = 0; d1[i] = 0; }
+    for (int i = 0; i < 11; i++) { a0[i] = 0; a1[i] = 0; a2[i] = 0; a3[i] = 0; }
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+            int px = (int(uint(inp[lo + (ly + y) * lst + lx + x])) >> bm8) - 128;
+            d0[y + x] += px;
+            a0[y + (x >> 1)] += px;
+            hv0[y] += px;
+            a1[3 + y - (x >> 1)] += px;
+            d1[7 + y - x] += px;
+            a2[3 - (y >> 1) + x] += px;
+            hv1[x] += px;
+            a3[(y >> 1) + x] += px;
         }
-    }
-    if (p == 0 && sec == 0) return;   // dav1d n'appelle pas le filtre
+    uvec2 r = dir_costs(hv0, hv1, d0, d1, a0, a1, a2, a3);
+    sh_dir = int(r.x); sh_var = r.y;
+}
 
-    int i = int(gl_LocalInvocationID.x);
-    if (i >= w * h) return;
-    int x = i % w, y = i / w;
-    int px = int(uint(inp[g_ro + (by + y) * g_st + bx + x]));
+// force primaire luma ajustée par la variance (adjust_strength)
+int adj_pri(int pri, uint var)
+{
+    if (var == 0u) return 0;
+    int i = (var >> 6) != 0u ? min(ulog2(var >> 6), 12) : 0;
+    return (pri * (4 + i) + 8) >> 4;
+}
+
+int uv_dir422(int d)
+{
+    const int uvd[8] = int[](7, 0, 2, 4, 5, 6, 6, 6);
+    return uvd[d];
+}
+
+// filtre un bloc w x h (un pixel par fil lt) ; écrit aussi le pixel inchangé si la force est nulle
+void cdef_filt(int tid, int bx, int by, int w, int h, int p, int sec, int dir, int damping,
+               int edges, int bm8, int ro, int st)
+{
+    if (tid >= w * h) return;
+    int x = tid % w, y = tid / w;
+    int px = int(uint(inp[ro + (by + y) * st + bx + x]));
+    if (p == 0 && sec == 0) { outp[ro + (by + y) * st + bx + x] = uint16_t(uint(px)); return; }
     int sum = 0;
     int mn = px, mx = px;
-
     int pri_tap = 4 - ((p >> bm8) & 1);
     int pri_shift = p != 0 ? max(0, damping - ulog2(uint(p))) : 0;
     int sec_shift = sec != 0 ? damping - ulog2(uint(sec)) : 0;
-
     for (int k = 0; k < 2; k++) {
         if (p != 0) {
             int tapk = k == 0 ? pri_tap : ((pri_tap & 3) | 2);
@@ -131,7 +123,7 @@ void cdef_apply(int bx, int by, int plane, int w, int h, int ssh, int ssv, int i
                 bool ok = (yy >= 0 || (edges & 4) != 0) && (yy < h || (edges & 8) != 0) &&
                           (xx >= 0 || (edges & 1) != 0) && (xx < w || (edges & 2) != 0);
                 if (!ok) continue;
-                int v = int(uint(inp[g_ro + (by + yy) * g_st + bx + xx]));
+                int v = int(uint(inp[ro + (by + yy) * st + bx + xx]));
                 sum += tapk * constrain(v - px, p, pri_shift);
                 mn = min(v, mn); mx = max(v, mx);
             }
@@ -145,7 +137,7 @@ void cdef_apply(int bx, int by, int plane, int w, int h, int ssh, int ssv, int i
                     bool ok = (yy >= 0 || (edges & 4) != 0) && (yy < h || (edges & 8) != 0) &&
                               (xx >= 0 || (edges & 1) != 0) && (xx < w || (edges & 2) != 0);
                     if (!ok) continue;
-                    int v = int(uint(inp[g_ro + (by + yy) * g_st + bx + xx]));
+                    int v = int(uint(inp[ro + (by + yy) * st + bx + xx]));
                     sum += stap * constrain(v - px, sec, sec_shift);
                     mn = min(v, mn); mx = max(v, mx);
                 }
@@ -154,5 +146,24 @@ void cdef_apply(int bx, int by, int plane, int w, int h, int ssh, int ssv, int i
     }
     int r = px + ((sum - (sum < 0 ? 1 : 0) + 8) >> 4);
     if (p != 0 && sec != 0) r = clamp(r, mn, mx);
-    outp[g_ro + (by + y) * g_st + bx + x] = uint16_t( uint(r));
+    outp[ro + (by + y) * st + bx + x] = uint16_t(uint(r));
+}
+
+// bloc complet (recon_cdef) : direction sur le fil 0, puis filtre
+void cdef_apply(int bx, int by, int plane, int w, int h, int ssh, int ssv, int i422,
+                int pri, int sec, int damping, int edges, int bm8, int ro, int st)
+{
+    if (gl_LocalInvocationID.x == 0u) {
+        sh_dir = 0; sh_var = 0u;
+        if (pri != 0) find_dir(pc.poff0, pc.pst0, bx << ssh, by << ssv, bm8);
+    }
+    barrier();
+    int dir = 0, p = pri;
+    if (pri != 0) {
+        dir = sh_dir;
+        if (plane == 0) p = adj_pri(pri, sh_var);
+        else if (i422 != 0) dir = uv_dir422(dir);
+    }
+    if (p == 0 && sec == 0) return;   // dav1d n'appelle pas le filtre
+    cdef_filt(int(gl_LocalInvocationID.x), bx, by, w, h, p, sec, dir, damping, edges, bm8, ro, st);
 }

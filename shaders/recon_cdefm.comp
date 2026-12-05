@@ -4,12 +4,16 @@
 /*
  * av1gpu — CDEF avec décisions sur le GPU : refait la boucle de
  * dav1d_cdef_brow (cdef_apply_tmpl.c) à partir des données brutes de dav1d.
- * Un workgroup = une position de bloc 8x8 luma et un plan ; les blocs sautés
- * ou de force nulle sortent tout de suite.
+ *
+ * Un workgroup (256 fils) = un superbloc 64x64 luma. Phase 1 : un fil par bloc
+ * 8x8 décide (bloc existant, indice cdef, masque noskip, forces) ; phase 2 :
+ * les blocs / plans non filtrés sont recopiés de l'entrée vers la sortie (pas de
+ * copie d'image entière avant) ; phase 3 : les blocs filtrés sont traités 4 à la
+ * fois (64 fils chacun, direction calculée en parallèle).
  * Tampon : 8 entiers de forces (y | uv << 8), puis par zone de 128x128
  * 17 entiers : cdef_idx[4] (octets signés), noskip_mask[16][2] (uint16).
  */
-layout(local_size_x = 64) in;
+layout(local_size_x = 256) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer In  { uint16_t inp[]; };
@@ -24,35 +28,140 @@ layout(push_constant) uniform PC {
 
 #include "recon_cdef_body.glsl"
 
+shared int sh_flag[64];     // bit0 : existe, bit1 : luma filtré, bit2 : chroma filtré
+shared int sh_list[64];
+shared int sh_n;
+shared int sh_acc[4][96];
+shared int sh_sdir[4];
+shared uint sh_svar[4];
+
+int plane_off(int pl) { return pl == 0 ? pc.poff0 : pl == 1 ? pc.poff1 : pc.poff2; }
+int plane_st(int pl) { return pl == 0 ? pc.pst0 : pl == 1 ? pc.pst1 : pc.pst2; }
+
 void main()
 {
-    const int np = pc.layout_ == 0 ? 1 : 3;
+    const int tid = int(gl_LocalInvocationID.x);
+    const int sb64w = (pc.bw + 15) >> 4;
     const int gid = int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x);
-    const int plane = gid % np, blk = gid / np;
-    const int bw2 = (pc.bw + 1) >> 1;
-    const int bx = (blk % bw2) * 2, by = (blk / bw2) * 2;
-    if (by >= pc.bh) return;
-    const int area = 8 + ((by >> 5) * pc.sb128w + (bx >> 5)) * 17;
-    const int sb64_idx = ((by & 16) >> 3) + ((bx >> 4) & 1);
-    const int cdef_idx = bitfieldExtract(opv[area], sb64_idx * 8, 8);   // signe étendu
-    if (cdef_idx == -1) return;
-    const int str = opv[cdef_idx];
-    const int y_lvl = str & 255, uv_lvl = (str >> 8) & 255;
-    const int lvl = plane == 0 ? y_lvl : uv_lvl;
-    if (lvl == 0) return;
-    const uint noskip = uint(opv[area + 1 + ((by & 30) >> 1)]);
-    if ((noskip & (3u << (bx & 30))) == 0u) return;
+    const int sbx = gid % sb64w, sby = gid / sb64w;
     const int bm8 = pc.bitdepth_max == 255 ? 0 : (pc.bitdepth_max == 1023 ? 2 : 4);
-    const int pri = (lvl >> 2) << bm8;
-    int sec = lvl & 3;
-    sec += sec == 3 ? 1 : 0;
-    sec <<= bm8;
-    const int edges = (by > 0 ? 4 : 0) | (by + 2 < pc.bh ? 8 : 0) | (bx > 0 ? 1 : 0) | (bx + 2 < pc.bw ? 2 : 0);
-    const int ssh = plane != 0 && pc.layout_ != 3 ? 1 : 0, ssv = plane != 0 && pc.layout_ == 1 ? 1 : 0;
-    const int w = plane == 0 ? 8 : (pc.layout_ == 3 ? 8 : 4);
-    const int h = plane == 0 ? 8 : (pc.layout_ == 1 ? 4 : 8);
-    const int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
-    const int ro = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;
-    cdef_apply((bx * 4) >> ssh, (by * 4) >> ssv, plane, w, h, ssh, ssv, pc.layout_ == 2 ? 1 : 0,
-               pri, sec, pc.damping - (plane != 0 ? 1 : 0), edges, bm8, ro, st);
+    const int ssh = pc.layout_ != 3 ? 1 : 0, ssv = pc.layout_ == 1 ? 1 : 0;
+    const bool has_uv = pc.layout_ != 0;
+
+    // données communes au superbloc
+    const int area = 8 + ((sby * 64 / 128) * pc.sb128w + (sbx * 64 / 128)) * 17;
+    const int sb64_idx = ((sby & 1) << 1) + (sbx & 1);
+    const int cdef_idx = bitfieldExtract(opv[area], sb64_idx * 8, 8);   // signe étendu
+    int y_lvl = 0, uv_lvl = 0;
+    if (cdef_idx != -1) { const int str = opv[cdef_idx]; y_lvl = str & 255; uv_lvl = (str >> 8) & 255; }
+    if (!has_uv) uv_lvl = 0;
+
+    if (tid == 0) sh_n = 0;
+    if (tid < 64) {
+        const int bx = sbx * 16 + (tid & 7) * 2, by = sby * 16 + (tid >> 3) * 2;
+        int f = 0;
+        if (bx < pc.bw && by < pc.bh) {
+            f = 1;
+            if (y_lvl != 0 || uv_lvl != 0) {
+                const uint noskip = uint(opv[area + 1 + ((by & 30) >> 1)]);
+                if ((noskip & (3u << (bx & 30))) != 0u) {
+                    if (y_lvl != 0) f |= 2;
+                    if (uv_lvl != 0) f |= 4;
+                }
+            }
+        }
+        sh_flag[tid] = f;
+    }
+    barrier();
+    if (tid < 64) {
+        if ((sh_flag[tid] & 6) != 0) { int k = atomicAdd(sh_n, 1); sh_list[k] = tid; }
+    }
+
+    // phase 2 : recopie des blocs / plans non filtrés
+    for (int idx = tid; idx < 4096; idx += 256) {
+        const int x = idx & 63, y = idx >> 6;
+        const int f = sh_flag[(y >> 3) * 8 + (x >> 3)];
+        if ((f & 1) != 0 && (f & 2) == 0) {
+            const int o = pc.poff0 + (sby * 64 + y) * pc.pst0 + sbx * 64 + x;
+            outp[o] = inp[o];
+        }
+    }
+    if (has_uv) {
+        const int cw = 64 >> ssh, ch = 64 >> ssv, bwc = 8 >> ssh, bhc = 8 >> ssv;
+        for (int pl = 1; pl <= 2; pl++)
+            for (int idx = tid; idx < cw * ch; idx += 256) {
+                const int x = idx % cw, y = idx / cw;
+                const int f = sh_flag[(y / bhc) * 8 + (x / bwc)];
+                if ((f & 1) != 0 && (f & 4) == 0) {
+                    const int o = plane_off(pl) + ((sby * 64 >> ssv) + y) * plane_st(pl) + (sbx * 64 >> ssh) + x;
+                    outp[o] = inp[o];
+                }
+            }
+    }
+    barrier();
+
+    // phase 3 : blocs filtrés, 4 à la fois
+    const int n = sh_n;
+    const int sub = tid >> 6, lt = tid & 63;
+    for (int it = 0; it * 4 < n; it++) {
+        const int k = it * 4 + sub;
+        const bool valid = k < n;
+        const int blk = valid ? sh_list[k] : 0;
+        const int f = valid ? sh_flag[blk] : 0;
+        const int bx = sbx * 16 + (blk & 7) * 2, by = sby * 16 + (blk >> 3) * 2;
+        int y_pri = 0, y_sec = 0, uv_pri = 0, uv_sec = 0;
+        {
+            y_pri = (y_lvl >> 2) << bm8;
+            y_sec = y_lvl & 3; y_sec += y_sec == 3 ? 1 : 0; y_sec <<= bm8;
+            uv_pri = (uv_lvl >> 2) << bm8;
+            uv_sec = uv_lvl & 3; uv_sec += uv_sec == 3 ? 1 : 0; uv_sec <<= bm8;
+        }
+        const bool need_dir = valid && (((f & 2) != 0 && y_pri != 0) || ((f & 4) != 0 && uv_pri != 0));
+        // direction en parallèle (somme par atomiques entières : résultat déterministe)
+        for (int i = lt; i < 96; i += 64) sh_acc[sub][i] = 0;
+        barrier();
+        if (need_dir) {
+            const int x = lt & 7, y = lt >> 3;
+            const int px = (int(uint(inp[pc.poff0 + (by * 4 + y) * pc.pst0 + bx * 4 + x])) >> bm8) - 128;
+            atomicAdd(sh_acc[sub][16 + y + x], px);              // d0
+            atomicAdd(sh_acc[sub][46 + y + (x >> 1)], px);       // a0
+            atomicAdd(sh_acc[sub][y], px);                       // hv0
+            atomicAdd(sh_acc[sub][57 + 3 + y - (x >> 1)], px);   // a1
+            atomicAdd(sh_acc[sub][31 + 7 + y - x], px);          // d1
+            atomicAdd(sh_acc[sub][68 + 3 - (y >> 1) + x], px);   // a2
+            atomicAdd(sh_acc[sub][8 + x], px);                   // hv1
+            atomicAdd(sh_acc[sub][79 + (y >> 1) + x], px);       // a3
+        }
+        barrier();
+        if (need_dir && lt == 0) {
+            int hv0[8], hv1[8], d0[15], d1[15], a0[11], a1[11], a2[11], a3[11];
+            for (int i = 0; i < 8; i++) { hv0[i] = sh_acc[sub][i]; hv1[i] = sh_acc[sub][8 + i]; }
+            for (int i = 0; i < 15; i++) { d0[i] = sh_acc[sub][16 + i]; d1[i] = sh_acc[sub][31 + i]; }
+            for (int i = 0; i < 11; i++) {
+                a0[i] = sh_acc[sub][46 + i]; a1[i] = sh_acc[sub][57 + i];
+                a2[i] = sh_acc[sub][68 + i]; a3[i] = sh_acc[sub][79 + i];
+            }
+            uvec2 r = dir_costs(hv0, hv1, d0, d1, a0, a1, a2, a3);
+            sh_sdir[sub] = int(r.x); sh_svar[sub] = r.y;
+        }
+        barrier();
+        if (valid) {
+            const int edges = (by > 0 ? 4 : 0) | (by + 2 < pc.bh ? 8 : 0) | (bx > 0 ? 1 : 0) | (bx + 2 < pc.bw ? 2 : 0);
+            const int dir0 = sh_sdir[sub];
+            if ((f & 2) != 0) {
+                int p = 0, dir = 0;
+                if (y_pri != 0) { dir = dir0; p = adj_pri(y_pri, sh_svar[sub]); }
+                cdef_filt(lt, bx * 4, by * 4, 8, 8, p, y_sec, dir, pc.damping, edges, bm8, pc.poff0, pc.pst0);
+            }
+            if ((f & 4) != 0) {
+                const int w = pc.layout_ == 3 ? 8 : 4, h = pc.layout_ == 1 ? 4 : 8;
+                int dir = 0;
+                if (uv_pri != 0) dir = pc.layout_ == 2 ? uv_dir422(dir0) : dir0;
+                for (int pl = 1; pl <= 2; pl++)
+                    cdef_filt(lt, (bx * 4) >> ssh, (by * 4) >> ssv, w, h, uv_pri, uv_sec, dir, pc.damping - 1,
+                              edges, bm8, plane_off(pl), plane_st(pl));
+            }
+        }
+        barrier();
+    }
 }
