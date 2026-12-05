@@ -442,6 +442,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     const int ssh = layout != DAV1D_PIXEL_LAYOUT_I444, ssv = layout == DAV1D_PIXEL_LAYOUT_I420;
     const int np = layout == DAV1D_PIXEL_LAYOUT_I400 ? 1 : 3;
     long bad = 0;
+    int nbk = 0, bk_x[16], bk_y[16], bk_p[16]; long bk_n[16], bk_tot = 0;   /* blocs 8x8 différents (-v) */
     for (int p = 0; p < np; p++) {
         const int w = (fr->ref_w4 * 4) >> (p ? ssh : 0), h = (fr->ref_h4 * 4) >> (p ? ssv : 0);
         for (int y = 0; y < h; y++)
@@ -463,9 +464,21 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
                     if (c->verbose && bad == 0)
                         fprintf(stderr, "  trame %ld [cdef %d lf %d lr %d] : 1re différence plan %d (%d,%d) gpu=%u dav1d=%u\n",
                                 c->frames - 1, fr->n_cdef, fr->n_lf, fr->n_lr, p, x, y, av1_recon_pixel(c->rec, p, x, y), ref);
+                    if (c->verbose) {
+                        int k = 0;
+                        while (k < nbk && !(bk_x[k] == (x >> 3) && bk_y[k] == (y >> 3) && bk_p[k] == p)) k++;
+                        if (k == nbk && nbk < 16) { bk_x[k] = x >> 3; bk_y[k] = y >> 3; bk_p[k] = p; bk_n[k] = 0; nbk++; }
+                        if (k < nbk) bk_n[k]++; else bk_tot++;
+                    }
                     bad++;
                 }
             }
+    }
+    if (c->verbose && bad) {
+        fprintf(stderr, "  trame %ld : %ld pixels différents ; blocs 8x8 (plan x y : nb) :", c->frames - 1, bad);
+        for (int k = 0; k < nbk; k++) fprintf(stderr, " %d %d,%d:%ld", bk_p[k], bk_x[k] * 8, bk_y[k] * 8, bk_n[k]);
+        if (bk_tot) fprintf(stderr, " ... (+%ld pixels dans d'autres blocs)", bk_tot);
+        fprintf(stderr, "\n");
     }
     if (bad) c->bad_frames++;
     c->bad_pix += bad;
