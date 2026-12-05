@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_out8 recon_fused recon_inter recon_fused_clk recon_lfm recon_cdefm)
+set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_out8 recon_fused recon_inter recon_fused_clk recon_fused_trc recon_lfm recon_cdefm)
 set(SPV_HEADERS)
 # Diagnostic : -DAV1GPU_TSIZE=8192 gonfle la mémoire partagée du shader fusionné (un workgroup par unité)
 set(AV1GPU_TSIZE "" CACHE STRING "taille de T (entiers) imposée au shader fusionné")

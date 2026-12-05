@@ -34,6 +34,15 @@ layout(std430, set = 0, binding = 5) readonly buffer Ext { int extv[]; };
 layout(std430, set = 0, binding = 6) buffer Ac  { int ac[]; };
 layout(std430, set = 0, binding = 7) readonly buffer Coefs { int coef[]; };
 
+#ifdef FZ_TRACE
+// trace (AV1GPU_TRACE) : ce que lit le bloc (TRACE_X, TRACE_Y) du plan 0
+#ifndef TRACE_X
+#define TRACE_X 384
+#define TRACE_Y 128
+#endif
+layout(std430, set = 0, binding = 8) buffer Dbg { uint dbg[]; };
+bool g_trc = false;
+#endif
 #ifdef FZ_CLOCK
 // mesure (AV1GPU_CLOCK) : cycles par phase et par taille de bloc, en unités de 16 cycles
 layout(std430, set = 0, binding = 8) buffer Dbg { uint dbg[]; };

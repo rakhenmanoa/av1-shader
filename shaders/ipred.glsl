@@ -67,6 +67,9 @@ int clip_px(int v) { return clamp(v, 0, ipred_bdmax); }
 
 void splat_dc(int w, int h, int dc)
 {
+#ifdef FZ_TRACE
+    if (g_trc) dbg[32u + gl_LocalInvocationID.x] = uint(dc);
+#endif
     for (int y = IP_R0; y < h; y += IP_RS)
         for (int x = 0; x < w; x++)
             IPRED_PUT(x, y, dc);

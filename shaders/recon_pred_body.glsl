@@ -204,6 +204,23 @@ void main()
 
     if (kind == 0) {
         build_edges(mode, g_dst, st, x >> 2, y >> 2, tw4, th4, flags, w >> 2, h >> 2);
+#ifdef FZ_TRACE
+        if (plane == 0 && x == TRACE_X && y == TRACE_Y) {
+            g_trc = true;
+            if (gl_LocalInvocationID.x == 0u) {
+                dbg[0] = uint(WG_X); dbg[1] = uint(mode); dbg[2] = uint(flags); dbg[3] = uint(g_dst);
+                uint st_ = 0u, sl_ = 0u, dt_ = 0u, dl_ = 0u;
+                for (int i = 0; i < 4; i++) {
+                    dbg[4 + i] = uint(E[TL + 1 + i]);  dbg[8 + i] = uint(E[TL - 1 - i]);
+                    dbg[12 + i] = uint(pix[g_dst - st + i]);  dbg[16 + i] = uint(pix[g_dst + st * i - 1]);
+                }
+                for (int i = 0; i < w; i++) { st_ += uint(E[TL + 1 + i]); dt_ += uint(pix[g_dst - st + i]); }
+                for (int i = 0; i < h; i++) { sl_ += uint(E[TL - 1 - i]); dl_ += uint(pix[g_dst + st * i - 1]); }
+                dbg[20] = st_; dbg[21] = sl_; dbg[22] = dt_; dbg[23] = dl_;
+                dbg[96] = 0x7ace7aceu;
+            }
+        }
+#endif
         intra_pred(mode, w, h, angle, a, b);
     } else if (kind == 1) {
         build_edges(mode, g_dst, st, x >> 2, y >> 2, tw4, th4, flags, w >> 2, h >> 2);
