@@ -1,0 +1,58 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_GOOGLE_include_directive : require
+/*
+ * av1gpu — CDEF avec décisions sur le GPU : refait la boucle de
+ * dav1d_cdef_brow (cdef_apply_tmpl.c) à partir des données brutes de dav1d.
+ * Un workgroup = une position de bloc 8x8 luma et un plan ; les blocs sautés
+ * ou de force nulle sortent tout de suite.
+ * Tampon : 8 entiers de forces (y | uv << 8), puis par zone de 128x128
+ * 17 entiers : cdef_idx[4] (octets signés), noskip_mask[16][2] (uint16).
+ */
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Ops { int opv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer In  { uint16_t inp[]; };
+layout(std430, set = 0, binding = 2) buffer Out { uint16_t outp[]; };
+
+layout(push_constant) uniform PC {
+    int bitdepth_max;
+    int poff0, poff1, poff2;
+    int pst0, pst1, pst2;
+    int bw, bh, sb128w, layout_, damping;
+} pc;
+
+#include "recon_cdef_body.glsl"
+
+void main()
+{
+    const int np = pc.layout_ == 0 ? 1 : 3;
+    const int gid = int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x);
+    const int plane = gid % np, blk = gid / np;
+    const int bw2 = (pc.bw + 1) >> 1;
+    const int bx = (blk % bw2) * 2, by = (blk / bw2) * 2;
+    if (by >= pc.bh) return;
+    const int area = 8 + ((by >> 5) * pc.sb128w + (bx >> 5)) * 17;
+    const int sb64_idx = ((by & 16) >> 3) + ((bx >> 4) & 1);
+    const int cdef_idx = bitfieldExtract(opv[area], sb64_idx * 8, 8);   // signe étendu
+    if (cdef_idx == -1) return;
+    const int str = opv[cdef_idx];
+    const int y_lvl = str & 255, uv_lvl = (str >> 8) & 255;
+    const int lvl = plane == 0 ? y_lvl : uv_lvl;
+    if (lvl == 0) return;
+    const uint noskip = uint(opv[area + 1 + ((by & 30) >> 1)]);
+    if ((noskip & (3u << (bx & 30))) == 0u) return;
+    const int bm8 = pc.bitdepth_max == 255 ? 0 : (pc.bitdepth_max == 1023 ? 2 : 4);
+    const int pri = (lvl >> 2) << bm8;
+    int sec = lvl & 3;
+    sec += sec == 3 ? 1 : 0;
+    sec <<= bm8;
+    const int edges = (by > 0 ? 4 : 0) | (by + 2 < pc.bh ? 8 : 0) | (bx > 0 ? 1 : 0) | (bx + 2 < pc.bw ? 2 : 0);
+    const int ssh = plane != 0 && pc.layout_ != 3 ? 1 : 0, ssv = plane != 0 && pc.layout_ == 1 ? 1 : 0;
+    const int w = plane == 0 ? 8 : (pc.layout_ == 3 ? 8 : 4);
+    const int h = plane == 0 ? 8 : (pc.layout_ == 1 ? 4 : 8);
+    const int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
+    const int ro = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;
+    cdef_apply((bx * 4) >> ssh, (by * 4) >> ssv, plane, w, h, ssh, ssv, pc.layout_ == 2 ? 1 : 0,
+               pri, sec, pc.damping - (plane != 0 ? 1 : 0), edges, bm8, ro, st);
+}

@@ -21,6 +21,8 @@
 #include "recon_fused_spv.h"
 #include "recon_inter_spv.h"
 #include "recon_fused_clk_spv.h"
+#include "recon_lfm_spv.h"
+#include "recon_cdefm_spv.h"
 
 #define NSLOT 10
 
@@ -42,7 +44,7 @@ struct Av1Recon {
     size_t map_cap[3];
     int pq[VK_SLOTS], npq;            /* emplacements soumis, pas encore attendus (ordre) */
     VkCtx *vk;
-    VkPipe pred, resid, mc, comp, lf, cdef, copy, copy2, copyup, refcopy, lr, out8, fused, inter, fusedclk;
+    VkPipe pred, resid, mc, comp, lf, lfm, cdef, cdefm, copy, copy2, copyup, refcopy, lr, out8, fused, inter, fusedclk;
     int clk;                    /* mesure AV1GPU_CLOCK : cycles par phase (shader fusionné avec horloge) */
     double clk_acc[64]; long clk_frames;
     int split_inter;            /* MC et composées dans recon_inter (pipeline léger) */
@@ -98,7 +100,9 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->mc, recon_mc_spv, sizeof(recon_mc_spv), 4, 48) ||
         vk_pipe_create(vk, &r->comp, recon_comp_spv, sizeof(recon_comp_spv), 6, 48) ||
         vk_pipe_create(vk, &r->lf, recon_lf_spv, sizeof(recon_lf_spv), 3, 48) ||
+        vk_pipe_create(vk, &r->lfm, recon_lfm_spv, sizeof(recon_lfm_spv), 3, 72) ||
         vk_pipe_create(vk, &r->cdef, recon_cdef_spv, sizeof(recon_cdef_spv), 3, 48) ||
+        vk_pipe_create(vk, &r->cdefm, recon_cdefm_spv, sizeof(recon_cdefm_spv), 3, 48) ||
         vk_pipe_create(vk, &r->copy, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->copy2, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->copyup, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
@@ -199,7 +203,9 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->mc);
     vk_pipe_destroy(r->vk, &r->comp);
     vk_pipe_destroy(r->vk, &r->lf);
+    vk_pipe_destroy(r->vk, &r->lfm);
     vk_pipe_destroy(r->vk, &r->cdef);
+    vk_pipe_destroy(r->vk, &r->cdefm);
     vk_pipe_destroy(r->vk, &r->copy);
     vk_pipe_destroy(r->vk, &r->copy2);
     vk_pipe_destroy(r->vk, &r->out8);
@@ -594,7 +600,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
 
     const double tq2 = now_us();
     if (vk_buf_reserve(vk, &r->F->bmask, (fr->n_mask ? fr->n_mask : 1) * 4) ||
-        (lfb == &r->F->blf ? vk_buf_reserve(vk, lfb, (size_t)(64 + (fr->n_lf ? fr->n_lf : 1) * 8) * 4) : 0) ||
+        (lfb == &r->F->blf ? vk_buf_reserve(vk, lfb, (size_t)(64 + (fr->n_lf ? fr->n_lf : 1) * (fr->lf_masks ? 320 : 8)) * 4) : 0) ||
         (levb == &r->F->blev ? vk_buf_reserve(vk, levb, fr->n_lflev ? fr->n_lflev : 4) : 0) ||
         (cdb == &r->F->bcdef ? vk_buf_reserve(vk, cdb, (size_t)(fr->n_cdef ? fr->n_cdef : 1) * 32) : 0) ||
         vk_buf_reserve(vk, &r->F->bpix2, fr->n_cdef ? total * 2 : 4) ||
@@ -694,8 +700,9 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     /* déblocage : arêtes verticales d'abord, puis horizontales */
     uint32_t nlf0 = 0;
     if (fr->n_lf) {     /* seuils, puis enregistrements des arêtes verticales, puis horizontales */
-        if (lfb == &r->F->blf) memcpy(lfb->map, fr->lf, (64 + (size_t)fr->n_lf * 8) * 4);   /* déjà triés par le pont */
-        else lfb->size = (64 + (VkDeviceSize)fr->n_lf * 8) * 4;
+        const size_t lfw = 64 + (size_t)fr->n_lf * (fr->lf_masks ? 320 : 8);   /* entiers : seuils puis masques ou enregistrements */
+        if (lfb == &r->F->blf) memcpy(lfb->map, fr->lf, lfw * 4);   /* enregistrements déjà triés par le pont */
+        else lfb->size = (VkDeviceSize)lfw * 4;
         nlf0 = (uint32_t)fr->n_lf0;
         if (levb == &r->F->blev) memcpy(levb->map, fr->lflev, fr->n_lflev);
         else levb->size = fr->n_lflev ? fr->n_lflev : 4;
@@ -724,7 +731,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     VkBuf *bcp2[2] = { cbuf, &r->F->bpix3 };
     vk_pipe_bind(vk, &r->copy2, bcp2);
     VkBuf *bcd[3] = { cdb, &r->F->bpix, &r->F->bpix2 };
-    vk_pipe_bind(vk, &r->cdef, bcd);
+    vk_pipe_bind(vk, fr->cdef_masks ? &r->cdefm : &r->cdef, bcd);
     VkBuf *bcp[2] = { &r->F->bpix, &r->F->bpix2 };
     vk_pipe_bind(vk, &r->copy, bcp);
     if (n_up) { VkBuf *bu[2] = { &r->F->bup, &r->atlas }; vk_pipe_bind(vk, &r->copyup, bu); }
@@ -732,6 +739,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     vk_pipe_bind(vk, &r->refcopy, brc);
     VkBuf *bl[3] = { lfb, levb, &r->F->bpix };
     vk_pipe_bind(vk, &r->lf, bl);
+    vk_pipe_bind(vk, &r->lfm, bl);
     VkBuf *bc[6] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
     vk_pipe_bind(vk, &r->comp, bc);
     if (r->fuse) {
@@ -827,7 +835,19 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         if (!getenv("AV1GPU_ALLBAR"))
             for (size_t k = lvl_first + 1; k < ns; k++) steps[k].nobar = 1;
     }
-    for (int pass = 0; pass < 2; pass++) {
+    for (int pass = 0; pass < 2 && fr->lf_masks && fr->n_lf; pass++) {
+        /* déblocage par masques : [luma][u][v] x sb128w x 32 lignes par rangée de superblocs, 32 positions chacune */
+        const int *q = fr->lf_p;
+        const uint32_t slots = (uint32_t)q[0] * (uint32_t)(q[9] ? 3 : 1) * (uint32_t)q[1] * 32u;
+        const uint32_t wg = (slots * 32u + 63u) / 64u;
+        const uint32_t gx = wg < 65535 ? wg : 65535, gy = (wg + gx - 1) / gx;
+        if (ns + 2 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+        pcs[ns] = (PC){ { bdmax, pass, r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
+                          q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9] } };
+        steps[ns] = (VkStep){ &r->lfm, NULL, gx, gy, 1 };
+        ns++;
+    }
+    for (int pass = 0; pass < 2 && !fr->lf_masks; pass++) {
         const uint32_t base = pass ? nlf0 : 0;
         const uint32_t cnt = pass ? (uint32_t)fr->n_lf - nlf0 : nlf0;
         if (!cnt) continue;
@@ -842,7 +862,16 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         pcs[ns] = (PC){ { (int32_t)total, 0, 0 } };
         steps[ns] = (VkStep){ &r->copy, NULL, 4096, 1, 1 };
         ns++;
-        for (uint32_t done = 0; done < (uint32_t)fr->n_cdef; done += 65535) {
+        if (fr->cdef_masks) {   /* une position 8x8 luma par plan et par workgroup */
+            const int *q = fr->cdef_p;
+            const uint32_t wg = (uint32_t)((q[0] + 1) >> 1) * (uint32_t)((q[1] + 1) >> 1) * (q[3] ? 3u : 1u);
+            const uint32_t gx = wg < 65535 ? wg : 65535, gy = (wg + gx - 1) / gx;
+            pcs[ns] = (PC){ { bdmax, r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
+                              q[0], q[1], q[2], q[3], q[4] } };
+            steps[ns] = (VkStep){ &r->cdefm, NULL, gx, gy, 1 };
+            ns++;
+        }
+        for (uint32_t done = 0; !fr->cdef_masks && done < (uint32_t)fr->n_cdef; done += 65535) {
             const uint32_t cnt = (uint32_t)fr->n_cdef - done < 65535 ? (uint32_t)fr->n_cdef - done : 65535;
             if (ns + 2 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
             pcs[ns] = (PC){ { bdmax, (int32_t)done, r->poff[0], r->poff[1], r->poff[2],
@@ -893,7 +922,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         steps[k].pc = &pcs[k];
         const VkPipe *pp = steps[k].pipe;   /* catégories du profilage GPU */
         steps[k].tag = pp == &r->fused || pp == &r->inter || pp == &r->fusedclk || pp == &r->pred || pp == &r->mc || pp == &r->resid || pp == &r->comp ? 1 :
-                       pp == &r->lf ? 2 : pp == &r->cdef || pp == &r->copy ? 3 : pp == &r->lr || pp == &r->copy2 ? 4 :
+                       pp == &r->lf || pp == &r->lfm ? 2 : pp == &r->cdef || pp == &r->cdefm || pp == &r->copy ? 3 : pp == &r->lr || pp == &r->copy2 ? 4 :
                        pp == &r->refcopy ? 5 : pp == &r->out8 ? 6 : 7;
     }
     r->st.plan_us = now_us() - t0;

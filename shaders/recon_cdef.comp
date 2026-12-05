@@ -1,5 +1,6 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_GOOGLE_include_directive : require
 /*
  * av1gpu — CDEF : portage de cdef_find_dir_c et cdef_filter_block_c de
  * dav1d/src/cdef_tmpl.c (BSD-2).
@@ -24,83 +25,7 @@ layout(push_constant) uniform PC {
     int pad0, pad1, pad2, pad3;
 } pc;
 
-// décalages (dy, dx) de dav1d_cdef_directions[12][2]
-const int DY[24] = int[](1,2, 1,2, -1,-2, 0,-1, 0,0, 0,1, 1,2, 1,2, 1,2, 1,2, -1,-2, 0,-1);
-const int DX[24] = int[](0,0, 0,-1, 1,2, 1,2, 1,2, 1,2, 1,2, 0,1, 0,0, 0,-1, 1,2, 1,2);
-
-shared int sh_dir;
-shared uint sh_var;
-
-int ulog2(uint v) { return findMSB(v); }
-
-int constrain(int diff, int threshold, int shift)
-{
-    int adiff = abs(diff);
-    int v = min(adiff, max(0, threshold - (adiff >> shift)));
-    return diff < 0 ? -v : v;
-}
-
-int g_ro, g_st;
-
-int px_at(int x, int y) { return int(uint(inp[g_ro + y * g_st + x])); }
-
-// cdef_find_dir_c sur le bloc luma 8x8 en (lx, ly)
-void find_dir(int lo, int lst, int lx, int ly, int bm8)
-{
-    int hv0[8], hv1[8], d0[15], d1[15], a0[11], a1[11], a2[11], a3[11];
-    for (int i = 0; i < 8; i++) { hv0[i] = 0; hv1[i] = 0; }
-    for (int i = 0; i < 15; i++) { d0[i] = 0; d1[i] = 0; }
-    for (int i = 0; i < 11; i++) { a0[i] = 0; a1[i] = 0; a2[i] = 0; a3[i] = 0; }
-    for (int y = 0; y < 8; y++)
-        for (int x = 0; x < 8; x++) {
-            int px = (int(uint(inp[lo + (ly + y) * lst + lx + x])) >> bm8) - 128;
-            d0[y + x] += px;
-            a0[y + (x >> 1)] += px;
-            hv0[y] += px;
-            a1[3 + y - (x >> 1)] += px;
-            d1[7 + y - x] += px;
-            a2[3 - (y >> 1) + x] += px;
-            hv1[x] += px;
-            a3[(y >> 1) + x] += px;
-        }
-    uint cost[8];
-    for (int i = 0; i < 8; i++) cost[i] = 0u;
-    for (int n = 0; n < 8; n++) {
-        cost[2] += uint(hv0[n] * hv0[n]);
-        cost[6] += uint(hv1[n] * hv1[n]);
-    }
-    cost[2] *= 105u;
-    cost[6] *= 105u;
-    const int dv[7] = int[](840, 420, 280, 210, 168, 140, 120);
-    for (int n = 0; n < 7; n++) {
-        int d = dv[n];
-        cost[0] += uint((d0[n] * d0[n] + d0[14 - n] * d0[14 - n]) * d);
-        cost[4] += uint((d1[n] * d1[n] + d1[14 - n] * d1[14 - n]) * d);
-    }
-    cost[0] += uint(d0[7] * d0[7] * 105);
-    cost[4] += uint(d1[7] * d1[7] * 105);
-    for (int n = 0; n < 4; n++) {
-        uint c = 0u;
-        for (int m = 0; m < 5; m++) {
-            int v = n == 0 ? a0[3 + m] : n == 1 ? a1[3 + m] : n == 2 ? a2[3 + m] : a3[3 + m];
-            c += uint(v * v);
-        }
-        c *= 105u;
-        for (int m = 0; m < 3; m++) {
-            int d = dv[2 * m + 1];
-            int u = n == 0 ? a0[m] : n == 1 ? a1[m] : n == 2 ? a2[m] : a3[m];
-            int w = n == 0 ? a0[10 - m] : n == 1 ? a1[10 - m] : n == 2 ? a2[10 - m] : a3[10 - m];
-            c += uint((u * u + w * w) * d);
-        }
-        cost[n * 2 + 1] = c;
-    }
-    int best = 0;
-    uint bc = cost[0];
-    for (int n = 1; n < 8; n++)
-        if (cost[n] > bc) { bc = cost[n]; best = n; }
-    sh_dir = best;
-    sh_var = (bc - cost[best ^ 4]) >> 10;
-}
+#include "recon_cdef_body.glsl"
 
 void main()
 {
@@ -110,77 +35,7 @@ void main()
     int w = dim & 255, h = (dim >> 8) & 255;
     int ssh = plane != 0 ? (dim >> 16) & 1 : 0, ssv = plane != 0 ? (dim >> 17) & 1 : 0, i422 = (dim >> 18) & 1;
     int bm8 = pc.bitdepth_max == 255 ? 0 : (pc.bitdepth_max == 1023 ? 2 : 4);
-
-    g_st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
-    g_ro = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;
-
-    if (gl_LocalInvocationID.x == 0u) {
-        sh_dir = 0; sh_var = 0u;
-        if (pri != 0) find_dir(pc.poff0, pc.pst0, bx << ssh, by << ssv, bm8);
-    }
-    barrier();
-
-    int dir = 0;
-    int p = pri;
-    if (pri != 0) {
-        dir = sh_dir;
-        if (plane == 0) {
-            // adjust_strength
-            uint var = sh_var;
-            if (var == 0u) p = 0;
-            else {
-                int i = (var >> 6) != 0u ? min(ulog2(var >> 6), 12) : 0;
-                p = (pri * (4 + i) + 8) >> 4;
-            }
-        } else if (i422 != 0) {
-            const int uvd[8] = int[](7, 0, 2, 4, 5, 6, 6, 6);
-            dir = uvd[dir];
-        }
-    }
-    if (p == 0 && sec == 0) return;   // dav1d n'appelle pas le filtre
-
-    int i = int(gl_LocalInvocationID.x);
-    if (i >= w * h) return;
-    int x = i % w, y = i / w;
-    int px = int(uint(inp[g_ro + (by + y) * g_st + bx + x]));
-    int sum = 0;
-    int mn = px, mx = px;
-
-    int pri_tap = 4 - ((p >> bm8) & 1);
-    int pri_shift = p != 0 ? max(0, damping - ulog2(uint(p))) : 0;
-    int sec_shift = sec != 0 ? damping - ulog2(uint(sec)) : 0;
-
-    for (int k = 0; k < 2; k++) {
-        if (p != 0) {
-            int tapk = k == 0 ? pri_tap : ((pri_tap & 3) | 2);
-            int dy = DY[(dir + 2) * 2 + k], dx = DX[(dir + 2) * 2 + k];
-            for (int sgn = -1; sgn <= 1; sgn += 2) {
-                int xx = x + sgn * dx, yy = y + sgn * dy;
-                bool ok = (yy >= 0 || (edges & 4) != 0) && (yy < h || (edges & 8) != 0) &&
-                          (xx >= 0 || (edges & 1) != 0) && (xx < w || (edges & 2) != 0);
-                if (!ok) continue;
-                int v = int(uint(inp[g_ro + (by + yy) * g_st + bx + xx]));
-                sum += tapk * constrain(v - px, p, pri_shift);
-                mn = min(v, mn); mx = max(v, mx);
-            }
-        }
-        if (sec != 0) {
-            int stap = 2 - k;
-            for (int t = 0; t < 2; t++) {
-                int dy = DY[(dir + (t == 0 ? 4 : 0)) * 2 + k], dx = DX[(dir + (t == 0 ? 4 : 0)) * 2 + k];
-                for (int sgn = -1; sgn <= 1; sgn += 2) {
-                    int xx = x + sgn * dx, yy = y + sgn * dy;
-                    bool ok = (yy >= 0 || (edges & 4) != 0) && (yy < h || (edges & 8) != 0) &&
-                              (xx >= 0 || (edges & 1) != 0) && (xx < w || (edges & 2) != 0);
-                    if (!ok) continue;
-                    int v = int(uint(inp[g_ro + (by + yy) * g_st + bx + xx]));
-                    sum += stap * constrain(v - px, sec, sec_shift);
-                    mn = min(v, mn); mx = max(v, mx);
-                }
-            }
-        }
-    }
-    int r = px + ((sum - (sum < 0 ? 1 : 0) + 8) >> 4);
-    if (p != 0 && sec != 0) r = clamp(r, mn, mx);
-    outp[g_ro + (by + y) * g_st + bx + x] = uint16_t( uint(r));
+    int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
+    int ro = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;
+    cdef_apply(bx, by, plane, w, h, ssh, ssv, i422, pri, sec, damping, edges, bm8, ro, st);
 }

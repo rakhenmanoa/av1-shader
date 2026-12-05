@@ -590,6 +590,36 @@ static void cdef_frame(Bridge *br, const Dav1dFrameContext *f)
     }
 }
 
+/* CDEF par masques : le GPU refait les décisions de cdef_frame à partir des
+ * données brutes de dav1d (cdef_idx, noskip_mask) ; renvoie 0 s'il n'y a rien à filtrer. */
+static int cdef_masks_frame(Bridge *br, const Dav1dFrameContext *f)
+{
+    const int na = f->sb128w * f->sb128h;
+    int any = 0;
+    for (int i = 0; i < na && !any; i++)
+        for (int k = 0; k < 4; k++) {
+            const int ci = f->lf.mask[i].cdef_idx[k];
+            if (ci != -1 && (f->frame_hdr->cdef.y_strength[ci] || f->frame_hdr->cdef.uv_strength[ci])) { any = 1; break; }
+        }
+    if (!any) return 0;
+    const size_t n = 8 + (size_t)na * 17, n8 = (n + 7) & ~(size_t)7;
+    br->cdefe = grow_gpu(br->cdefe, &br->cdefe_cap, n8, 4);
+    for (int i = 0; i < 8; i++)
+        br->cdefe[i] = f->frame_hdr->cdef.y_strength[i] | (f->frame_hdr->cdef.uv_strength[i] << 8);
+    int32_t *o = br->cdefe + 8;
+    for (int i = 0; i < na; i++, o += 17) {
+        memcpy(o, f->lf.mask[i].cdef_idx, 4);
+        memcpy(o + 1, f->lf.mask[i].noskip_mask, 64);
+    }
+    for (size_t i = n; i < n8; i++) br->cdefe[i] = 0;
+    br->cdefe_n = n8;
+    br->fr.cdef_masks = 1;
+    const int p[5] = { f->bw, f->bh, f->sb128w, (int)f->cur.p.layout,
+                       f->frame_hdr->cdef.damping + f->cur.p.bpc - 8 };
+    memcpy(br->fr.cdef_p, p, sizeof(p));
+    return 1;
+}
+
 static int cmp8(const void *a, const void *b) { return memcmp(a, b, 32); }
 
 #define CDEF_FN(name, w, h) \
@@ -1213,6 +1243,112 @@ static void p1_ft(void) { if (p1_nf) fprintf(stderr, "filtres (ms/trame) : débl
 static double p1_now(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return s.tv_sec * 1e3 + s.tv_nsec / 1e6; }
 const double *av1p1_timers(void) { return p1_t; }
 
+/* ---- déblocage par masques : seules les corrections aux frontières de tuiles
+ * de dav1d_loopfilter_sbrow_cols (lf_apply_tmpl.c, BSD-2) restent sur le CPU ;
+ * les masques corrigés partent tels quels au GPU (recon_lfm), qui refait les
+ * boucles de dav1d. ---- */
+static void lf_fixups(Dav1dFrameContext *f, int sby)
+{
+    Av1Filter *const lflvl = f->lf.mask + (sby >> !f->seq_hdr->sb128) * f->sb128w;
+    const int start_of_tile_row = f->lf.start_of_tile_row[sby];
+    int x;
+    const int is_sb64 = !f->seq_hdr->sb128;
+    const int starty4 = (sby & is_sb64) << 4;
+    const int sbsz = 32 >> is_sb64;
+    const int sbl2 = 5 - is_sb64;
+    const int halign = (f->bh + 31) & ~31;
+    const int ss_ver = f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
+    const int ss_hor = f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444;
+    const int vmask = 16 >> ss_ver, hmask = 16 >> ss_hor;
+    const unsigned vmax = 1U << vmask, hmax = 1U << hmask;
+    const unsigned endy4 = starty4 + imin(f->h4 - sby * sbsz, sbsz);
+    const unsigned uv_endy4 = (endy4 + ss_ver) >> ss_ver;
+
+    const uint8_t *lpf_y = &f->lf.tx_lpf_right_edge[0][sby << sbl2];
+    const uint8_t *lpf_uv = &f->lf.tx_lpf_right_edge[1][sby << (sbl2 - ss_ver)];
+    for (int tile_col = 1;; tile_col++) {
+        x = f->frame_hdr->tiling.col_start_sb[tile_col];
+        if ((x << sbl2) >= f->bw) break;
+        const int bx4 = x & is_sb64 ? 16 : 0, cbx4 = bx4 >> ss_hor;
+        x >>= is_sb64;
+        uint16_t (*const y_hmask)[2] = lflvl[x].filter_y[0][bx4];
+        for (unsigned y = starty4, mask = 1 << y; y < endy4; y++, mask <<= 1) {
+            const int sidx = mask >= 0x10000U;
+            const unsigned smask = mask >> (sidx << 4);
+            const int idx = 2 * !!(y_hmask[2][sidx] & smask) + !!(y_hmask[1][sidx] & smask);
+            y_hmask[2][sidx] &= ~smask;
+            y_hmask[1][sidx] &= ~smask;
+            y_hmask[0][sidx] &= ~smask;
+            y_hmask[imin(idx, lpf_y[y - starty4])][sidx] |= smask;
+        }
+        if (f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I400) {
+            uint16_t (*const uv_hmask)[2] = lflvl[x].filter_uv[0][cbx4];
+            for (unsigned y = starty4 >> ss_ver, uv_mask = 1 << y; y < uv_endy4; y++, uv_mask <<= 1) {
+                const int sidx = uv_mask >= vmax;
+                const unsigned smask = uv_mask >> (sidx << (4 - ss_ver));
+                const int idx = !!(uv_hmask[1][sidx] & smask);
+                uv_hmask[1][sidx] &= ~smask;
+                uv_hmask[0][sidx] &= ~smask;
+                uv_hmask[imin(idx, lpf_uv[y - (starty4 >> ss_ver)])][sidx] |= smask;
+            }
+        }
+        lpf_y  += halign;
+        lpf_uv += halign >> ss_ver;
+    }
+
+    if (start_of_tile_row) {
+        const BlockContext *a;
+        for (x = 0, a = &f->a[f->sb128w * (start_of_tile_row - 1)]; x < f->sb128w; x++, a++) {
+            uint16_t (*const y_vmask)[2] = lflvl[x].filter_y[1][starty4];
+            const unsigned w = imin(32, f->w4 - (x << 5));
+            for (unsigned mask = 1, i = 0; i < w; mask <<= 1, i++) {
+                const int sidx = mask >= 0x10000U;
+                const unsigned smask = mask >> (sidx << 4);
+                const int idx = 2 * !!(y_vmask[2][sidx] & smask) + !!(y_vmask[1][sidx] & smask);
+                y_vmask[2][sidx] &= ~smask;
+                y_vmask[1][sidx] &= ~smask;
+                y_vmask[0][sidx] &= ~smask;
+                y_vmask[imin(idx, a->tx_lpf_y[i])][sidx] |= smask;
+            }
+            if (f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I400) {
+                const unsigned cw = (w + ss_hor) >> ss_hor;
+                uint16_t (*const uv_vmask)[2] = lflvl[x].filter_uv[1][starty4 >> ss_ver];
+                for (unsigned uv_mask = 1, i = 0; i < cw; uv_mask <<= 1, i++) {
+                    const int sidx = uv_mask >= hmax;
+                    const unsigned smask = uv_mask >> (sidx << (4 - ss_hor));
+                    const int idx = !!(uv_vmask[1][sidx] & smask);
+                    uv_vmask[1][sidx] &= ~smask;
+                    uv_vmask[0][sidx] &= ~smask;
+                    uv_vmask[imin(idx, a->tx_lpf_uv[i])][sidx] |= smask;
+                }
+            }
+        }
+    }
+}
+
+static void lf_masks_frame(Bridge *br, Dav1dFrameContext *f)
+{
+    for (int sby = 0; sby < f->sbh; sby++) lf_fixups(f, sby);
+    const int na = f->sb128w * f->sb128h;
+    br->lfe = grow_gpu(br->lfe, &br->lfe_cap, 64 + (size_t)na * 320, 4);
+    for (int L = 0; L < 64; L++) br->lfe[L] = f->lf.lim_lut.e[L] | (f->lf.lim_lut.i[L] << 8);
+    int32_t *o = br->lfe + 64;
+    for (int i = 0; i < na; i++, o += 320) {   /* filter_y puis filter_uv : 1280 octets contigus */
+        memcpy(o, f->lf.mask[i].filter_y, sizeof(f->lf.mask[i].filter_y));
+        memcpy((uint8_t *)o + sizeof(f->lf.mask[i].filter_y), f->lf.mask[i].filter_uv, sizeof(f->lf.mask[i].filter_uv));
+    }
+    br->lfe_n = 64 + (size_t)na * 320;
+    br->fr.lf_masks = 1;
+    const int ss_ver = f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
+    const int ss_hor = f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444;
+    const int uvon = f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I400 &&
+                     (f->frame_hdr->loopfilter.level_u || f->frame_hdr->loopfilter.level_v);
+    const int lbytes = (int)((uint8_t *)f->lf.level[1] - (uint8_t *)f->lf.level[0]);
+    const int p[10] = { f->sbh, f->sb128w, f->w4, f->h4, !f->seq_hdr->sb128, ss_hor, ss_ver,
+                        (int)f->b4_stride, lbytes, uvon };
+    memcpy(br->fr.lf_p, p, sizeof(p));
+}
+
 static void on_commit_br(Bridge *br, Dav1dFrameContext *f);
 static void on_pass1(void *cookie, Dav1dFrameContext *f)
 {
@@ -1281,22 +1417,32 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     g_walking = 0;
     tm1 = p1_now(); p1_t[1] += tm1 - tm0; tm0 = tm1;
     br->lfe_n = 0;
+    br->fr.lf_masks = 0;
+    br->fr.cdef_masks = 0;
     if ((br->flags & AV1P1_DEBLOCK) && (f->frame_hdr->loopfilter.level_y[0] || f->frame_hdr->loopfilter.level_y[1])) {
-        for (int sby = 0; sby < f->sbh; sby++) {
-            f->bd_fn.filter_sbrow_deblock_cols(f, sby);
-            f->bd_fn.filter_sbrow_deblock_rows(f, sby);
+        static int lf_rec_mode = -1;   /* 1 : anciens enregistrements par appel (AV1GPU_LF_REC) */
+        if (lf_rec_mode < 0) lf_rec_mode = getenv("AV1GPU_LF_REC") != NULL;
+        if (lf_rec_mode) {
+            for (int sby = 0; sby < f->sbh; sby++) {
+                f->bd_fn.filter_sbrow_deblock_cols(f, sby);
+                f->bd_fn.filter_sbrow_deblock_rows(f, sby);
+            }
+        } else {
+            lf_masks_frame(br, f);
         }
     }
     { double tq = p1_now(); p1_t[5] += tq - tm0; p1_t[2] += tq - tm0; tm0 = tq; }
     br->cdefe_n = 0;
     if ((br->flags & AV1P1_CDEF) && f->seq_hdr->cdef) {
         static int mode = -1;   /* 0 : boucle maison ; 1 : boucle de dav1d ; 2 : les deux, comparées */
-        if (mode < 0) mode = getenv("AV1GPU_CDEF_CHECK") ? 2 : getenv("AV1GPU_CDEF_DAV1D") ? 1 : 0;
-        if (mode) {
+        if (mode < 0) mode = getenv("AV1GPU_CDEF_CHECK") ? 2 : getenv("AV1GPU_CDEF_DAV1D") ? 1 :
+                             getenv("AV1GPU_CDEF_REC") ? 0 : 3;
+        if (mode == 3) cdef_masks_frame(br, f);
+        else if (mode) {
             Dav1dTaskContext *const tc = dav1d_av1gpu_taskctx(f);
             for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_cdef(tc, sby);
         }
-        if (mode != 1) {
+        if (mode != 1 && mode != 3) {
             const size_t n_ref = br->cdefe_n;
             cdef_frame(br, f);
             if (mode == 2) {
@@ -1322,10 +1468,10 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr.lr = br->lre;
     br->fr.n_cdef = (int)(br->cdefe_n / 8);
     br->fr.cdef = br->cdefe;
-    br->fr.n_lf = br->lfe_n ? (int)((br->lfe_n - 64) / 8) : 0;
+    br->fr.n_lf = !br->lfe_n ? 0 : br->fr.lf_masks ? (int)((br->lfe_n - 64) / 320) : (int)((br->lfe_n - 64) / 8);
     br->fr.lf = br->lfe;
     br->fr.n_lf0 = 0;
-    if (br->fr.n_lf) {   /* arêtes verticales d'abord, puis horizontales (ordre stable), pour le GPU */
+    if (br->fr.n_lf && !br->fr.lf_masks) {   /* arêtes verticales d'abord, puis horizontales (ordre stable), pour le GPU */
         int32_t *rec = br->lfe + 64;
         br->lfs = grow(br->lfs, &br->lfs_cap, (size_t)br->fr.n_lf * 8, 4);
         size_t nv = 0, nhz = 0;

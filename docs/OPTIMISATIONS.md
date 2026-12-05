@@ -154,3 +154,5 @@ grâce à `hd_filt.ivf` : toujours vérifier toutes les vidéos.
 | Pas de copie des bords intra pendant le parcours (le crochet de dav1d rend la main avant les copies de pixels) | **fait** |
 | `locate` / `find_src` : division par multiplication (réciproque précalculée) | **fait** |
 | Déblocage, niveaux et CDEF écrits par le pont directement en mémoire GPU (comme les coefficients) : plus de copie sur le fil GPU | **fait** : environ 5 Mo de copies en moins par image 4K |
+| Décisions de déblocage sur le GPU : le pont copie les masques de dav1d (`filter_y`, `filter_uv`, 1,25 Ko par zone de 128x128, après les corrections de bords de tuiles) ; `recon_lfm` refait les boucles de `filter_plane_cols/rows_y/uv` | **fait** : plus d'enregistrements ni de tri d'arêtes dans le pont (`AV1GPU_LF_REC=1` pour l'ancien chemin) |
+| Décisions de CDEF sur le GPU : le pont copie `cdef_idx` et `noskip_mask` (68 octets par zone) ; `recon_cdefm` refait la boucle de `dav1d_cdef_brow` (blocs sautés, forces, bords) | **fait** (`AV1GPU_CDEF_REC=1` pour l'ancien chemin) |

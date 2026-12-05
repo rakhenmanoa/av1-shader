@@ -132,6 +132,16 @@ typedef struct Av1P1Frame {
                                  4 pixels), 8 entiers : x, y, dir|uv<<1|plan<<2, masques 0..2,
                                  position (octets) dans les niveaux, pas des niveaux (en paires) */
     const int32_t *lf;        /* 64 entiers de seuils (E | I << 8 par niveau), puis les enregistrements */
+    int lf_masks;             /* 1 : lf contient, après les seuils, les masques de dav1d (n_lf zones de
+                                 128x128, 320 entiers chacune : filter_y puis filter_uv) ; le GPU
+                                 refait les boucles de dav1d (recon_lfm), plus d'enregistrements */
+    int lf_p[10];             /* paramètres des masques : sbh, sb128w, w4, h4, sb64, ss_hor, ss_ver,
+                                 pas des niveaux, octets du 1er tableau de niveaux, chroma filtrée */
+    int cdef_masks;           /* 1 : cdef contient 8 entiers de forces (y | uv << 8) puis, par zone de
+                                 128x128, cdef_idx (4 octets) et noskip_mask (16 entiers) ; n_cdef
+                                 compte alors des groupes de 8 entiers ; le GPU refait les décisions
+                                 de dav1d_cdef_brow (recon_cdefm) */
+    int cdef_p[5];            /* bw, bh (unités de 4), sb128w, disposition (0 = 400 .. 3 = 444), amortissement */
     int n_lf0;                /* les n_lf0 premiers enregistrements sont les arêtes verticales (passe 0) */
     const uint8_t *lflev;     /* copie des niveaux de déblocage de dav1d (f->lf.level[0]) */
     size_t n_lflev;           /* en octets */

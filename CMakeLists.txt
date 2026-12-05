@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_out8 recon_fused recon_inter recon_fused_clk)
+set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_out8 recon_fused recon_inter recon_fused_clk recon_lfm recon_cdefm)
 set(SPV_HEADERS)
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
@@ -24,7 +24,7 @@ foreach(s ${SHADERS})
             ${CMAKE_SOURCE_DIR}/shaders/ipred_tables.glsl ${CMAKE_SOURCE_DIR}/shaders/mc_tables.glsl
             ${CMAKE_SOURCE_DIR}/shaders/recon_pred_body.glsl ${CMAKE_SOURCE_DIR}/shaders/recon_mc_body.glsl
             ${CMAKE_SOURCE_DIR}/shaders/recon_comp_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl
-            ${CMAKE_SOURCE_DIR}/shaders/recon_fused_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_split.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/recon_fused_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_split.glsl ${CMAKE_SOURCE_DIR}/shaders/recon_lf_body.glsl ${CMAKE_SOURCE_DIR}/shaders/recon_cdef_body.glsl
     COMMENT "Compilation du shader ${s}.comp")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
