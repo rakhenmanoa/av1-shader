@@ -18,7 +18,7 @@ set(AV1GPU_TSIZE "" CACHE STRING "taille de T (entiers) imposée au shader fusio
 foreach(s ${SHADERS})
   set(out ${CMAKE_BINARY_DIR}/${s}_spv.h)
   set(tdef)
-  if(AV1GPU_TSIZE AND (s STREQUAL "recon_fused" OR s STREQUAL "recon_inter" OR s STREQUAL "itx"))
+  if(AV1GPU_TSIZE AND (s STREQUAL "recon_fused" OR s STREQUAL "recon_inter" OR s STREQUAL "itx" OR s STREQUAL "recon_mc" OR s STREQUAL "recon_comp"))
     set(tdef -DTSIZE=${AV1GPU_TSIZE})
   endif()
   add_custom_command(
