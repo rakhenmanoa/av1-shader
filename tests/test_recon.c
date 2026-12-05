@@ -393,7 +393,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
         return;
     }
     if (c->verbose) {
-        int k[5] = { 0 };
+        int k[8] = { 0 };
         for (int i = 0; i < fr->n_ops; i++) k[fr->ops[i].kind]++;
         fprintf(stderr, "  trame %ld : ops intra %d cflp %d cfla %d pal %d resid %d ; capture : %d prédictions, %d jobs\n",
                 c->frames - 1, k[0], k[1], k[2], k[3], k[4], fr->n_ipred, fr->n_jobs);
