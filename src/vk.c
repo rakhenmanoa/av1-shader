@@ -510,10 +510,21 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
     };
     const VkPipe *last = NULL;
+    /* AV1GPU_BIGBAR=1 : barrière maximale (toutes étapes, toute la mémoire) entre toutes les étapes (diagnostic) */
+    static int bigbar = -1;
+    if (bigbar < 0) bigbar = getenv("AV1GPU_BIGBAR") != NULL;
+    VkMemoryBarrier big = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+    };
     for (size_t s = 0; s < nsteps; s++) {
         const VkStep *st = &steps[s];
         VkPipe *p = st->pipe;
-        if (s && !st->nobar)
+        if (s && bigbar)
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 0, 1, &big, 0, NULL, 0, NULL);
+        else if (s && !st->nobar)
             vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &cc, 0, NULL, 0, NULL);
         if (p != last) {
