@@ -384,6 +384,16 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             fprintf(stderr, "  DC par invocation :");
             for (int i = 0; i < 64; i++) fprintf(stderr, " %u", d[32 + i]);
             fprintf(stderr, "\n");
+            int n1 = 0, n2 = 0, only1 = 0, only2 = 0;
+            fprintf(stderr, "  E[TL+1+i] vs source : i faux au 1er relevé :");
+            for (int i = 0; i < 64; i++) {
+                const uint32_t v = d[100 + i];
+                if (v & 1) { n1++; if (n1 <= 40) fprintf(stderr, " %d(%u)", i, (v >> 8) & 0xff); }
+                if (v & 2) n2++;
+                if ((v & 1) && !(v & 2)) only1++;
+                if (!(v & 1) && (v & 2)) only2++;
+            }
+            fprintf(stderr, "\n  faux au relevé 1 : %d, au relevé 2 (après attente) : %d ; corrigés entre-temps : %d, nouveaux : %d\n", n1, n2, only1, only2);
         }
         r->F->clk_pending = 0;
     }

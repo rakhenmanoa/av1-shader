@@ -219,6 +219,16 @@ void main()
                 dbg[20] = st_; dbg[21] = sl_; dbg[22] = dt_; dbg[23] = dl_;
                 dbg[96] = 0x7ace7aceu;
             }
+            // chaque invocation (0..63) compare E[TL+1+lane] à la source, deux fois, avec une attente entre les deux
+            {
+                const uint ln = gl_LocalInvocationID.x;
+                const int exp_ = ln < uint(w) ? int(uint(pix[g_dst - st + int(ln)])) : 0;
+                const int e1 = E[TL + 1 + int(ln)];
+                uint acc = ln;
+                for (int k = 0; k < 40000; k++) acc = acc * 1664525u + 1013904223u + uint(k);
+                const int e2 = E[TL + 1 + int(ln)];
+                dbg[100u + ln] = (ln < uint(w) ? ((e1 != exp_ ? 1u : 0u) | (e2 != exp_ ? 2u : 0u)) : 0u) | (uint(e1 & 0xff) << 8) | (uint(e2 & 0xff) << 16) | ((acc & 1u) << 31);
+            }
         }
 #endif
         intra_pred(mode, w, h, angle, a, b);
