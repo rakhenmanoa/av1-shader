@@ -56,7 +56,12 @@ int g_pw;
 void ipred_put(int x, int y, int v)
 {
     if (g_pr) T[PR_BASE + y * g_pw + x] = v;
-    else pix[g_dst + y * g_stride + x] = uint16_t(uint(v));
+    else {
+#ifdef FZ_TRACE
+        trc_w(g_dst + y * g_stride + x, v, 1u);
+#endif
+        pix[g_dst + y * g_stride + x] = uint16_t(uint(v));
+    }
 }
 int ipred_get(int x, int y)
 {
@@ -218,6 +223,8 @@ void main()
                 for (int i = 0; i < h; i++) { sl_ += uint(E[TL - 1 - i]); dl_ += uint(pix[g_dst + st * i - 1]); }
                 dbg[20] = st_; dbg[21] = sl_; dbg[22] = dt_; dbg[23] = dl_;
                 dbg[96] = 0x7ace7aceu;
+                trc_w(g_dst - st, E[TL + 1], 5u);
+                trc_w(g_dst - st, int(uint(pix[g_dst - st])), 6u);
             }
             // chaque invocation (0..63) compare E[TL+1+lane] à la source, deux fois, avec une attente entre les deux
             {

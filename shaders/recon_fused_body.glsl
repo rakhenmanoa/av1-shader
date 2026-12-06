@@ -61,6 +61,20 @@ layout(push_constant) uniform FPC {
     uint comp_base, comp_n;
 } fpc;
 
+#ifdef FZ_TRACE
+// journal des écritures sur le pixel (TRACE_X, TRACE_Y-1) : ev 1 pred, 2 résidu, 3 mc, 4 comp, 5 lecture bord E, 6 lecture directe
+void trc_w(int idx, int v, uint ev)
+{
+    if (idx == fpc.poff0 + (TRACE_Y - 1) * fpc.pst0 + TRACE_X) {
+        uint k = atomicAdd(dbg[200], 1u);
+        if (k < 40u) dbg[204u + k] = (ev << 24) | ((gl_WorkGroupID.x & 0xffu) << 16) | (uint(v) & 0xffffu);
+    }
+}
+#endif
+
+#ifdef FZ_TRACE
+#define TRCW(i, v, e) trc_w(i, v, e)
+#endif
 /* constantes vues par chaque classe sous le nom « pc », comme dans son shader */
 struct PredPC { int bitdepth_max; uint base; uint count; int pad; int poff0, poff1, poff2; int pst0, pst1, pst2; };
 struct GenPC  { int bitdepth_max; uint base; int poff0, poff1, poff2; int pst0, pst1, pst2; int pad0, pad1; };

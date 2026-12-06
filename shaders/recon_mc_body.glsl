@@ -1,3 +1,6 @@
+#ifndef TRCW
+#define TRCW(i, v, e)
+#endif
 /*
  * av1gpu — compensation de mouvement (prédiction inter simple, sans mise à
  * l'échelle) d'un bloc : portage de put_8tap_c et put_bilin_c de
@@ -115,7 +118,7 @@ void main()
             int fy = 64 + ((tmy + 512) >> 10);
             int s = 0;
             for (int k = 0; k < 8; k++) s += WARP[fy * 8 + k] * T[(y + k) * 8 + x];
-            pix[dst + y * st + x] = uint16_t( uint(clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib))));
+            { const int nv_ = clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib)); TRCW(dst + y * st + x, nv_, 3u); pix[dst + y * st + x] = uint16_t(uint(nv_)); }
         }
         return;
     }
@@ -137,7 +140,7 @@ void main()
                 int x = i % w, y = i / w;
                 int s = 0;
                 for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T[(y + j) * w + x];
-                pix[dst + (yc + y) * st + x] = uint16_t( uint(clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib))));
+                { const int nv_ = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib)); TRCW(dst + (yc + y) * st + x, nv_, 3u); pix[dst + (yc + y) * st + x] = uint16_t(uint(nv_)); }
             }
             barrier();
         }
@@ -185,6 +188,6 @@ void main()
                 v = S(x, y);
             }
         }
-        pix[dst + y * st + x] = uint16_t( uint(v));
+        { TRCW(dst + y * st + x, int(v), 3u); pix[dst + y * st + x] = uint16_t(uint(v)); }
     }
 }

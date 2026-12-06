@@ -1,3 +1,6 @@
+#ifndef TRCW
+#define TRCW(i, v, e)
+#endif
 /*
  * av1gpu — prédiction inter composée d'un bloc (un plan) : deux
  * compensations de mouvement « prep » (prep_8tap_c / prep_bilin_c de
@@ -185,7 +188,7 @@ void main()
                 int m = min(38 + ((abs(diff) + mask_rnd) >> mask_sh), 64);
                 v = (diff * m + b * 64 + (32 << ib) + bias * 64) >> (ib + 6);
             }
-            pix[dst + (yc + y) * st + x] = uint16_t( uint(clamp(v, 0, bdmax)));
+            { const int nv_ = clamp(v, 0, bdmax); TRCW(dst + (yc + y) * st + x, nv_, 4u); pix[dst + (yc + y) * st + x] = uint16_t(uint(nv_)); }
         }
         if (mode == 3) {
             // masque calculé pour les lignes de la bande, à la résolution demandée
