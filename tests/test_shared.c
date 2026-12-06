@@ -9,18 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "test_shared_1024_32_spv.h"
 #include "test_shared_1024_64_spv.h"
-#include "test_shared_1024_128_spv.h"
-#include "test_shared_1024_256_spv.h"
-#include "test_shared_4160_32_spv.h"
+#include "test_shared_1536_64_spv.h"
+#include "test_shared_2048_64_spv.h"
+#include "test_shared_2560_64_spv.h"
+#include "test_shared_3072_64_spv.h"
+#include "test_shared_3584_64_spv.h"
 #include "test_shared_4160_64_spv.h"
-#include "test_shared_4160_128_spv.h"
-#include "test_shared_4160_256_spv.h"
-#include "test_shared_8128_32_spv.h"
 #include "test_shared_8128_64_spv.h"
-#include "test_shared_8128_128_spv.h"
-#include "test_shared_8128_256_spv.h"
 #include "vk.h"
 
 typedef struct { const uint32_t *spv; size_t bytes; int tsize, lsz; } Var;
@@ -33,11 +29,16 @@ int main(int argc, char **argv)
     VkCtx vk;
     if (vk_init(&vk, 1)) return 1;
     const Var vars[] = {
-        VAR(1024, 32), VAR(1024, 64), VAR(1024, 128), VAR(1024, 256),
-        VAR(4160, 32), VAR(4160, 64), VAR(4160, 128), VAR(4160, 256),
-        VAR(8128, 32), VAR(8128, 64), VAR(8128, 128), VAR(8128, 256),
+        VAR(1024, 64),
+        VAR(1536, 64),
+        VAR(2048, 64),
+        VAR(2560, 64),
+        VAR(3072, 64),
+        VAR(3584, 64),
+        VAR(4160, 64),
+        VAR(8128, 64),
     };
-    const int wgs[] = { 8, 16, 64, 256, 1024 };
+    const int wgs[] = { 16, 64, 256, 1024, 4096 };
     printf("échecs / %d essais, par nombre de workgroupes :", reps);
     for (size_t k = 0; k < sizeof(wgs) / sizeof(wgs[0]); k++) printf(" %6d", wgs[k]);
     printf("\n");

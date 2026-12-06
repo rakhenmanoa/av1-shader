@@ -74,8 +74,8 @@ foreach(v g s)
   list(APPEND SPV_HEADERS ${out})
 endforeach()
 # Test autonome de la mémoire partagée (variantes : taille de T x taille de workgroupe)
-foreach(n 1024 4160 8128)
-  foreach(l 32 64 128 256)
+foreach(n 1024 1536 2048 2560 3072 3584 4160 8128)
+  foreach(l 64)
     set(out ${CMAKE_BINARY_DIR}/test_shared_${n}_${l}_spv.h)
     add_custom_command(
       OUTPUT ${out}
