@@ -398,9 +398,9 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                 static const char *evn[] = { "?", "pred", "resid", "mc", "comp", "LECTURE bord E[TL+1]", "LECTURE directe pix" };
                 const uint32_t cnt = d[200];
                 fprintf(stderr, "  journal du pixel (x, y-1) : %u événements (ordre d'arrivée atomique)\n", cnt);
-                for (uint32_t k = 0; k < cnt && k < 40; k++) {
-                    const uint32_t e = d[204 + k];
-                    fprintf(stderr, "    #%u : %s wg %u valeur %u\n", k, (e >> 24) < 7 ? evn[e >> 24] : "?", (e >> 16) & 0xff, e & 0xffff);
+                for (uint32_t k = 0; k < cnt && k < 24; k++) {
+                    const uint32_t e = d[204 + 2 * k], l = d[205 + 2 * k];
+                    fprintf(stderr, "    #%u : %s valeur %u  (niveau base %u, wg %u)\n", k, (e >> 24) < 7 ? evn[e >> 24] : "?", e & 0xffff, l >> 12, l & 0xfff);
                 }
             }
         }

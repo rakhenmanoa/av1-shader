@@ -82,7 +82,10 @@ void trc_w(int idx, int v, uint ev)
 {
     if (idx == fpc.poff0 + (TRACE_Y - 1) * fpc.pst0 + TRACE_X) {
         uint k = atomicAdd(dbg[200], 1u);
-        if (k < 40u) dbg[204u + k] = (ev << 24) | ((gl_WorkGroupID.x & 0xffu) << 16) | (uint(v) & 0xffffu);
+        if (k < 24u) {
+            dbg[204u + 2u * k] = (ev << 24) | (uint(v) & 0xffffu);
+            dbg[205u + 2u * k] = (fpc.pred_base << 12) | (uint(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) & 0xfffu);
+        }
     }
 }
 #endif
