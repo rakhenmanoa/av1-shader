@@ -28,13 +28,13 @@ layout(local_size_x = 64) in;
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
 layout(std430, set = 0, binding = 2) PIX_Q buffer Pix { uint16_t pix[]; };
-#if defined(EDGE_FENCE) && (EDGE_FENCE == 4 || EDGE_FENCE == 6)
+#if defined(EDGE_FENCE) && (EDGE_FENCE == 4 || EDGE_FENCE == 6 || EDGE_FENCE == 7)
 layout(std430, set = 0, binding = 2) buffer Pix32 { uint pix32[]; };
 int pix_rd(int i) { return int((atomicOr(pix32[i >> 1], 0u) >> uint((i & 1) * 16)) & 0xffffu); }
-#if EDGE_FENCE == 4
+#if EDGE_FENCE == 4 || EDGE_FENCE == 7
 #define PIX_RD(i) pix_rd(i)
 #endif
-#if EDGE_FENCE == 6
+#if EDGE_FENCE == 6 || EDGE_FENCE == 7
 void pix_wr(int i, int v) {
     const uint sh = uint((i & 1) * 16);
     atomicAnd(pix32[i >> 1], ~(0xffffu << sh));
