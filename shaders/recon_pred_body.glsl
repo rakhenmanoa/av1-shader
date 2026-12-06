@@ -87,6 +87,9 @@ int ipred_get(int x, int y)
 
 // x4, y4 : position du bloc ; w4, h4 : fin de la tuile ; tw, th : taille du
 // bloc de transformée ; toutes ces valeurs en unités de 4 pixels du plan.
+#ifndef PIX_RD
+#define PIX_RD(i) int(uint(pix[i]))
+#endif
 void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
                  int flags, int tw, int th)
 {
@@ -112,14 +115,14 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
         if (hl) {
             int px_have = min(sz, (h4 - y4) << 2);
             for (int i = IP_R0; i < px_have; i += IP_RS)
-                E[TL - 1 - i] = int(uint(pix[dst + stride * i - 1]));
+                E[TL - 1 - i] = PIX_RD(dst + stride * i - 1);
             IP_SYNC();
             if (px_have < sz) {
                 int v = E[TL - px_have];
                 for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL - 1 - i] = v;
             }
         } else {
-            int v = ht ? int(uint(pix[dtop])) : hmid + 1;
+            int v = ht ? PIX_RD(dtop) : hmid + 1;
             for (int i = IP_R0; i < sz; i += IP_RS) E[TL - 1 - i] = v;
         }
         IP_SYNC();
@@ -128,7 +131,7 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
             if (hbl) {
                 int px_have = min(sz, (h4 - y4 - th) << 2);
                 for (int i = IP_R0; i < px_have; i += IP_RS)
-                    E[TL - sz - 1 - i] = int(uint(pix[dst + (sz + i) * stride - 1]));
+                    E[TL - sz - 1 - i] = PIX_RD(dst + (sz + i) * stride - 1);
                 IP_SYNC();
                 if (px_have < sz) {
                     int v = E[TL - sz - px_have];
@@ -146,14 +149,14 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
         int sz = tw << 2;
         if (ht) {
             int px_have = min(sz, (w4 - x4) << 2);
-            for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + i] = int(uint(pix[dtop + i]));
+            for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + i] = PIX_RD(dtop + i);
             IP_SYNC();
             if (px_have < sz) {
                 int v = E[TL + px_have];
                 for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL + 1 + i] = v;
             }
         } else {
-            int v = hl ? int(uint(pix[dst - 1])) : hmid - 1;
+            int v = hl ? PIX_RD(dst - 1) : hmid - 1;
             for (int i = IP_R0; i < sz; i += IP_RS) E[TL + 1 + i] = v;
         }
         IP_SYNC();
@@ -161,7 +164,7 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
             bool htr = (!ht || x4 + tw >= w4) ? false : tr;
             if (htr) {
                 int px_have = min(sz, (w4 - x4 - tw) << 2);
-                for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + sz + i] = int(uint(pix[dtop + sz + i]));
+                for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + sz + i] = PIX_RD(dtop + sz + i);
                 IP_SYNC();
                 if (px_have < sz) {
                     int v = E[TL + sz + px_have];
@@ -178,8 +181,8 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
     if (need_tl) {
         if (IP_R0 == 0) {
             int c;
-            if (hl) c = ht ? int(uint(pix[dtop - 1])) : int(uint(pix[dst - 1]));
-            else    c = ht ? int(uint(pix[dtop])) : hmid;
+            if (hl) c = ht ? PIX_RD(dtop - 1) : PIX_RD(dst - 1);
+            else    c = ht ? PIX_RD(dtop) : hmid;
             if (m == IP_Z2 && tw + th >= 6 && fe)
                 c = ((E[TL - 1] + E[TL + 1]) * 5 + c * 6 + 8) >> 4;
             E[TL] = c;
