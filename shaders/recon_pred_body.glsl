@@ -96,6 +96,15 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
     bool need_left = (need & 1) != 0, need_top = (need & 2) != 0;
     bool need_tl = (need & 4) != 0, need_tr = (need & 8) != 0, need_bl = (need & 16) != 0;
     int dtop = dst - stride;   // ligne au-dessus, valable si ht
+#if defined(EDGE_FENCE)
+#if EDGE_FENCE == 1
+    memoryBarrierBuffer();
+#elif EDGE_FENCE == 2
+    memoryBarrier();
+#elif EDGE_FENCE == 3
+    memoryBarrierBuffer(); barrier();
+#endif
+#endif
     int hmid = (ipred_bdmax + 1) >> 1;
 
     if (need_left) {
