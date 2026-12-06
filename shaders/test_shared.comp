@@ -2,7 +2,10 @@
 // Test de la mémoire partagée : chaque workgroupe y écrit un motif qui lui est propre,
 // passe une barrière, relit dans un ordre différent et compte les valeurs qui ne sont pas les siennes.
 // Toute erreur = mémoire partagée écrasée par un autre workgroupe (ou barrière défaillante).
-layout(local_size_x = 64) in;
+#ifndef LSZ
+#define LSZ 64
+#endif
+layout(local_size_x = LSZ) in;
 layout(std430, set = 0, binding = 0) buffer Out { uint err[]; };
 layout(push_constant) uniform PC { int iters; int used; int mode; int pad; } pc;
 #ifndef TSIZE
@@ -17,9 +20,9 @@ void main()
     uint bad = 0u;
     for (int it = 0; it < pc.iters; it++) {
         const int p = int((wg * 2654435761u + uint(it) * 40503u) & 0xffffffu);
-        for (int i = lane; i < used; i += 64) T[i] = p + i;
+        for (int i = lane; i < used; i += LSZ) T[i] = p + i;
         barrier();
-        for (int i = lane; i < used; i += 64) {
+        for (int i = lane; i < used; i += LSZ) {
             const int j = (i * 37 + 11) % used;
             if (T[j] != p + j) bad++;
         }
