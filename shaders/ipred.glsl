@@ -1,3 +1,6 @@
+#ifndef TCONST
+#define TCONST   /* vide : globales initialisées (défaut) ; -DTCONST=const : tableaux const */
+#endif
 /*
  * av1gpu — prédiction intra AV1 en GLSL.
  * Portage de dav1d/src/ipred_tmpl.c : DC (4 variantes), V, H, Paeth, lissées
@@ -216,7 +219,7 @@ int get_filter_strength(int wh, int angle, bool is_sm)
     return 0;
 }
 
- int EDGE_KERNEL[15] = int[](0, 4, 8, 4, 0,  0, 5, 6, 5, 0,  2, 4, 4, 4, 2);
+TCONST int EDGE_KERNEL[15] = int[](0, 4, 8, 4, 0,  0, 5, 6, 5, 0,  2, 4, 4, 4, 2);
 
 // out = OUTB[IP_OB + out_off + i], in = E[in_base + clamp(i, from, to - 1)]
 void filter_edge(int out_off, int sz, int lim_from, int lim_to,

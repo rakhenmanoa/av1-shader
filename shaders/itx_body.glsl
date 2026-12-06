@@ -1,3 +1,6 @@
+#ifndef TCONST
+#define TCONST   /* vide : globales initialisées (défaut) ; -DTCONST=const : tableaux const */
+#endif
 #ifndef BAR
 #define BAR() barrier()
 #endif
@@ -121,14 +124,14 @@ TxBlock load_block() { return blk[pc.block_base + WG_X]; }
 #include "itx_split.glsl"
 
 //                            4x4 8x8 16  32  64 4x8 8x4 8x16 16x8 16x32 32x16 32x64 64x32 4x16 16x4 8x32 32x8 16x64 64x16
- int TX_LW[19]    = int[](0,  1,  2,  3,  4,  0,  1,  1,   2,   2,    3,    3,    4,    0,   2,   1,   3,   2,    4);
- int TX_LH[19]    = int[](0,  1,  2,  3,  4,  1,  0,  2,   1,   3,    2,    4,    3,    2,   0,   3,   1,   4,    2);
- int TX_SHIFT[19] = int[](0,  1,  2,  2,  2,  0,  0,  1,   1,   1,    1,    1,    1,    1,   1,   2,   2,   2,    2);
+TCONST int TX_LW[19]    = int[](0,  1,  2,  3,  4,  0,  1,  1,   2,   2,    3,    3,    4,    0,   2,   1,   3,   2,    4);
+TCONST int TX_LH[19]    = int[](0,  1,  2,  3,  4,  1,  0,  2,   1,   3,    2,    4,    3,    2,   0,   3,   1,   4,    2);
+TCONST int TX_SHIFT[19] = int[](0,  1,  2,  2,  2,  0,  0,  1,   1,   1,    1,    1,    1,    1,   1,   2,   2,   2,    2);
 
 // Type 1D horizontal (lignes) / vertical (colonnes) par TxfmType.
 // 0 = DCT, 1 = ADST, 2 = IDENTITY, 3 = FLIPADST
- int H_TYPE[16] = int[](0, 0, 1, 1, 0, 3, 3, 3, 1, 2, 2, 0, 2, 1, 2, 3);
- int V_TYPE[16] = int[](0, 1, 0, 1, 3, 0, 3, 1, 3, 2, 0, 2, 1, 2, 3, 2);
+TCONST int H_TYPE[16] = int[](0, 0, 1, 1, 0, 3, 3, 3, 1, 2, 2, 0, 2, 1, 2, 3);
+TCONST int V_TYPE[16] = int[](0, 1, 0, 1, 3, 0, 3, 1, 3, 2, 0, 2, 1, 2, 3, 2);
 
 void run1d(int lsz, int type, int c, int stride, int mn, int mx)
 {

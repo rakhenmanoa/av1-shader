@@ -1,3 +1,6 @@
+#ifndef TCONST
+#define TCONST   /* vide : globales initialisées (défaut) ; -DTCONST=const : tableaux const */
+#endif
 #ifndef BAR
 #define BAR() barrier()
 #endif
@@ -89,7 +92,7 @@ int ipred_get(int x, int y)
 
 // Bords nécessaires selon le mode (bits : 1 gauche, 2 haut, 4 coin,
 // 8 haut-droite, 16 bas-gauche), comme av1_intra_prediction_edges de dav1d.
- int NEEDS[14] = int[](3, 2, 1, 1, 2, 0, 14, 7, 21, 3, 3, 3, 7, 7);
+TCONST int NEEDS[14] = int[](3, 2, 1, 1, 2, 0, 14, 7, 21, 3, 3, 3, 7, 7);
 
 // x4, y4 : position du bloc ; w4, h4 : fin de la tuile ; tw, th : taille du
 // bloc de transformée ; toutes ces valeurs en unités de 4 pixels du plan.

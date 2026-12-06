@@ -1,9 +1,12 @@
+#ifndef TCONST
+#define TCONST   /* vide : globales initialisées (défaut) ; -DTCONST=const : tableaux const */
+#endif
 #ifndef MC_TABLES_GLSL
 #define MC_TABLES_GLSL
 /* Fichier GÉNÉRÉ par tools/gen_mc_tables.c depuis les tables de dav1d. */
 
 // SUBPEL[(type * 15 + (m - 1)) * 8 + tap], type 0..5 comme dav1d
- int SUBPEL[720] = int[](
+TCONST int SUBPEL[720] = int[](
     0, 1, -3, 63, 4, -1, 0, 0, 
     0, 1, -5, 61, 9, -2, 0, 0, 
     0, 1, -6, 58, 14, -4, 1, 0, 
@@ -97,7 +100,7 @@
 );
 
 // WARP[idx * 8 + tap], idx 0..192 (dav1d_mc_warp_filter)
- int WARP[1544] = int[](
+TCONST int WARP[1544] = int[](
     0, 0, 127, 1, 0, 0, 0, 0, 
     0, -1, 127, 2, 0, 0, 0, 0, 
     1, -3, 127, 4, -1, 0, 0, 0, 

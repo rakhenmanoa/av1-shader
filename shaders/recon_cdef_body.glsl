@@ -1,11 +1,14 @@
+#ifndef TCONST
+#define TCONST   /* vide : globales initialisées (défaut) ; -DTCONST=const : tableaux const */
+#endif
 /*
  * av1gpu — corps du CDEF (portage de cdef_find_dir_c et cdef_filter_block_c de
  * dav1d/src/cdef_tmpl.c, BSD-2), partagé par recon_cdef (enregistrements) et
  * recon_cdefm (décisions refaites par le GPU). Demande inp, outp et pc.poff0/pst0.
  */
 // décalages (dy, dx) de dav1d_cdef_directions[12][2]
- int DY[24] = int[](1,2, 1,2, -1,-2, 0,-1, 0,0, 0,1, 1,2, 1,2, 1,2, 1,2, -1,-2, 0,-1);
- int DX[24] = int[](0,0, 0,-1, 1,2, 1,2, 1,2, 1,2, 1,2, 0,1, 0,0, 0,-1, 1,2, 1,2);
+TCONST int DY[24] = int[](1,2, 1,2, -1,-2, 0,-1, 0,0, 0,1, 1,2, 1,2, 1,2, 1,2, -1,-2, 0,-1);
+TCONST int DX[24] = int[](0,0, 0,-1, 1,2, 1,2, 1,2, 1,2, 1,2, 0,1, 0,0, 0,-1, 1,2, 1,2);
 
 shared int sh_dir;
 shared uint sh_var;
@@ -34,7 +37,7 @@ uvec2 dir_costs(int hv0[8], int hv1[8], int d0[15], int d1[15], int a0[11], int 
     }
     cost[2] *= 105u;
     cost[6] *= 105u;
-     int dv[7] = int[](840, 420, 280, 210, 168, 140, 120);
+TCONST int dv[7] = int[](840, 420, 280, 210, 168, 140, 120);
     for (int n = 0; n < 7; n++) {
         int d = dv[n];
         cost[0] += uint((d0[n] * d0[n] + d0[14 - n] * d0[14 - n]) * d);
@@ -97,7 +100,7 @@ int adj_pri(int pri, uint var)
 
 int uv_dir422(int d)
 {
-     int uvd[8] = int[](7, 0, 2, 4, 5, 6, 6, 6);
+TCONST int uvd[8] = int[](7, 0, 2, 4, 5, 6, 6, 6);
     return uvd[d];
 }
 

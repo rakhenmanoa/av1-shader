@@ -1,3 +1,6 @@
+#ifndef TCONST
+#define TCONST   /* vide : globales initialisées (défaut) ; -DTCONST=const : tableaux const */
+#endif
 #ifndef BAR
 #define BAR() barrier()
 #endif
@@ -68,8 +71,8 @@ int S(int x, int y)
 int clip_px(int v) { return clamp(v, 0, pc.bitdepth_max); }
 
 // type de filtre horizontal / vertical selon l'énumération FILTER_2D de dav1d
- int F2D_H[9] = int[](0, 0, 0, 2, 2, 2, 1, 1, 1);
- int F2D_V[9] = int[](0, 1, 2, 0, 1, 2, 0, 1, 2);
+TCONST int F2D_H[9] = int[](0, 0, 0, 2, 2, 2, 1, 1, 1);
+TCONST int F2D_V[9] = int[](0, 1, 2, 0, 1, 2, 0, 1, 2);
 
 int filter_base(int type, int m, int small)
 {
