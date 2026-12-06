@@ -1,3 +1,6 @@
+#ifndef PIX_WR
+#define PIX_WR(i, v) pix[i] = uint16_t(uint(v))
+#endif
 /*
  * av1gpu — prédictions de la reconstruction d'une trame entière.
  *
@@ -60,7 +63,7 @@ void ipred_put(int x, int y, int v)
 #ifdef FZ_TRACE
         trc_w(g_dst + y * g_stride + x, v, 1u);
 #endif
-        pix[g_dst + y * g_stride + x] = uint16_t(uint(v));
+        PIX_WR(g_dst + y * g_stride + x, v);
     }
 }
 int ipred_get(int x, int y)

@@ -1,3 +1,6 @@
+#ifndef PIX_WR
+#define PIX_WR(i, v) pix[i] = uint16_t(uint(v))
+#endif
 #ifndef TRCW
 #define TRCW(i, v, e)
 #endif
@@ -75,7 +78,7 @@ bool g_itx_pr;   // résidu joint : la prédiction est dans T[PR_BASE + y * w + 
 #define PUT_RES4(row, col, v) { \
     const int ix_ = b.dst + (row) * b.stride + (col); \
     const int nv_ = clamp(CUR_PX(ix_, row, col, 4) + (v), 0, pc.bitdepth_max); \
-    TRCW(ix_, nv_, 2u); pix[ix_] = uint16_t(uint(nv_)); }
+    TRCW(ix_, nv_, 2u); PIX_WR(ix_, nv_); }
 #else
 struct TxBlock {
     uint coef_off;   // position dans coef[] (disposition dav1d : coef[y + x*sh])
@@ -168,7 +171,7 @@ void put_all(TxBlock b, int lw, int n, int dcv, bool use_dc)
             int i = i0 + u * 64;
             if (i < n) {
                 int v = use_dc ? dcv : (T[(i >> (lw + 2)) * P + (i & (w - 1))] + 8) >> 4;
-                { const int nv_ = clamp(cur[u] + v, 0, pc.bitdepth_max); TRCW(int(idx[u]), nv_, 2u); pix[idx[u]] = uint16_t(uint(nv_)); }
+                { const int nv_ = clamp(cur[u] + v, 0, pc.bitdepth_max); TRCW(int(idx[u]), nv_, 2u); PIX_WR(idx[u], nv_); }
             }
         }
 #else

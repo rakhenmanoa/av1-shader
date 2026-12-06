@@ -28,10 +28,20 @@ layout(local_size_x = 64) in;
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
 layout(std430, set = 0, binding = 2) PIX_Q buffer Pix { uint16_t pix[]; };
-#if defined(EDGE_FENCE) && EDGE_FENCE == 4
+#if defined(EDGE_FENCE) && (EDGE_FENCE == 4 || EDGE_FENCE == 6)
 layout(std430, set = 0, binding = 2) buffer Pix32 { uint pix32[]; };
 int pix_rd(int i) { return int((atomicOr(pix32[i >> 1], 0u) >> uint((i & 1) * 16)) & 0xffffu); }
+#if EDGE_FENCE == 4
 #define PIX_RD(i) pix_rd(i)
+#endif
+#if EDGE_FENCE == 6
+void pix_wr(int i, int v) {
+    const uint sh = uint((i & 1) * 16);
+    atomicAnd(pix32[i >> 1], ~(0xffffu << sh));
+    atomicOr(pix32[i >> 1], (uint(v) & 0xffffu) << sh);
+}
+#define PIX_WR(i, v) pix_wr(i, int(v))
+#endif
 #endif
 layout(std430, set = 0, binding = 3) readonly buffer Pool { int pool[]; };
 layout(std430, set = 0, binding = 4) buffer MaskBuf { int maskbuf[]; };
@@ -170,7 +180,7 @@ shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx 
 #undef main
 #undef pc
 
-void main()
+void main_body()
 {
 #ifdef TFILL
     for (int tf = int(gl_LocalInvocationID.x); tf < TSIZE; tf += 64) T[tf] = TFILL;
@@ -248,4 +258,12 @@ void main()
         fz_wg = wg;
         comp_main();
     }
+}
+
+void main()
+{
+    main_body();
+#if defined(EDGE_FENCE) && EDGE_FENCE == 5
+    memoryBarrierBuffer();
+#endif
 }

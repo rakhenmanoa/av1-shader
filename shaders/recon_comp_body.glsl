@@ -1,3 +1,6 @@
+#ifndef PIX_WR
+#define PIX_WR(i, v) pix[i] = uint16_t(uint(v))
+#endif
 #ifndef TRCW
 #define TRCW(i, v, e)
 #endif
@@ -188,7 +191,7 @@ void main()
                 int m = min(38 + ((abs(diff) + mask_rnd) >> mask_sh), 64);
                 v = (diff * m + b * 64 + (32 << ib) + bias * 64) >> (ib + 6);
             }
-            { const int nv_ = clamp(v, 0, bdmax); TRCW(dst + (yc + y) * st + x, nv_, 4u); pix[dst + (yc + y) * st + x] = uint16_t(uint(nv_)); }
+            { const int nv_ = clamp(v, 0, bdmax); TRCW(dst + (yc + y) * st + x, nv_, 4u); PIX_WR(dst + (yc + y) * st + x, nv_); }
         }
         if (mode == 3) {
             // masque calculé pour les lignes de la bande, à la résolution demandée

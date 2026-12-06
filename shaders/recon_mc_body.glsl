@@ -1,3 +1,6 @@
+#ifndef PIX_WR
+#define PIX_WR(i, v) pix[i] = uint16_t(uint(v))
+#endif
 #ifndef TRCW
 #define TRCW(i, v, e)
 #endif
@@ -118,7 +121,7 @@ void main()
             int fy = 64 + ((tmy + 512) >> 10);
             int s = 0;
             for (int k = 0; k < 8; k++) s += WARP[fy * 8 + k] * T[(y + k) * 8 + x];
-            { const int nv_ = clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib)); TRCW(dst + y * st + x, nv_, 3u); pix[dst + y * st + x] = uint16_t(uint(nv_)); }
+            { const int nv_ = clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib)); TRCW(dst + y * st + x, nv_, 3u); PIX_WR(dst + y * st + x, nv_); }
         }
         return;
     }
@@ -140,7 +143,7 @@ void main()
                 int x = i % w, y = i / w;
                 int s = 0;
                 for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T[(y + j) * w + x];
-                { const int nv_ = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib)); TRCW(dst + (yc + y) * st + x, nv_, 3u); pix[dst + (yc + y) * st + x] = uint16_t(uint(nv_)); }
+                { const int nv_ = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib)); TRCW(dst + (yc + y) * st + x, nv_, 3u); PIX_WR(dst + (yc + y) * st + x, nv_); }
             }
             barrier();
         }
@@ -188,6 +191,6 @@ void main()
                 v = S(x, y);
             }
         }
-        { TRCW(dst + y * st + x, int(v), 3u); pix[dst + y * st + x] = uint16_t(uint(v)); }
+        { TRCW(dst + y * st + x, int(v), 3u); PIX_WR(dst + y * st + x, v); }
     }
 }
