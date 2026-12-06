@@ -73,6 +73,17 @@ foreach(v g s)
     COMMENT "Compilation du shader bench_msac (${v})")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
+# Test autonome de la mémoire partagée (variantes de taille de T)
+foreach(n 4160 6144 8128)
+  set(out ${CMAKE_BINARY_DIR}/test_shared_${n}_spv.h)
+  add_custom_command(
+    OUTPUT ${out}
+    COMMAND ${GLSLANG} -V --target-env vulkan1.1 -DTSIZE=${n} --vn test_shared_${n}_spv
+            -o ${out} ${CMAKE_SOURCE_DIR}/shaders/test_shared.comp
+    DEPENDS ${CMAKE_SOURCE_DIR}/shaders/test_shared.comp
+    COMMENT "Compilation du shader test_shared (${n})")
+  list(APPEND SPV_HEADERS ${out})
+endforeach()
 add_custom_target(shaders DEPENDS ${SPV_HEADERS})
 
 # --- Bibliothèque ------------------------------------------------------------
@@ -80,6 +91,9 @@ add_library(av1gpu STATIC src/vk.c src/ivf.c src/getbits.c src/av1_parse.c)
 target_include_directories(av1gpu PUBLIC src ${CMAKE_BINARY_DIR})
 target_link_libraries(av1gpu PUBLIC Vulkan::Vulkan)
 add_dependencies(av1gpu shaders)
+
+add_executable(test_shared tests/test_shared.c)
+target_link_libraries(test_shared av1gpu)
 
 # --- Outil : analyse d'un fichier .ivf -------------------------------------------
 add_executable(av1gpu-info src/main_info.c)

@@ -1,0 +1,33 @@
+#version 450
+// Test de la mémoire partagée : chaque workgroupe y écrit un motif qui lui est propre,
+// passe une barrière, relit dans un ordre différent et compte les valeurs qui ne sont pas les siennes.
+// Toute erreur = mémoire partagée écrasée par un autre workgroupe (ou barrière défaillante).
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer Out { uint err[]; };
+layout(push_constant) uniform PC { int iters; int used; int mode; int pad; } pc;
+#ifndef TSIZE
+#define TSIZE 4160
+#endif
+shared int T[TSIZE];
+void main()
+{
+    const int lane = int(gl_LocalInvocationID.x);
+    const uint wg = gl_WorkGroupID.x;
+    const int used = min(pc.used, TSIZE);
+    uint bad = 0u;
+    for (int it = 0; it < pc.iters; it++) {
+        const int p = int((wg * 2654435761u + uint(it) * 40503u) & 0xffffffu);
+        for (int i = lane; i < used; i += 64) T[i] = p + i;
+        barrier();
+        for (int i = lane; i < used; i += 64) {
+            const int j = (i * 37 + 11) % used;
+            if (T[j] != p + j) bad++;
+        }
+        barrier();
+    }
+    if (bad != 0u) {
+        atomicAdd(err[0], bad);
+        atomicMin(err[1], wg);
+        atomicAdd(err[2], 1u);   /* workgroupes fautifs */
+    }
+}
