@@ -86,10 +86,11 @@ typedef struct VkStep {
 
 /* Profilage GPU par étape (AV1GPU_GPROF=1) : horodatage après chaque étape,
  * temps cumulés par catégorie et, pour la catégorie 1, par largeur (aux). */
-#define VK_PROF_TAGS 8
+#define VK_PROF_TAGS 13
 #define VK_PROF_BUCKETS 8
 typedef struct VkProf {
     double us[VK_PROF_TAGS]; long n[VK_PROF_TAGS];
+    double kus[VK_PROF_TAGS][VK_PROF_BUCKETS]; long kn[VK_PROF_TAGS][VK_PROF_BUCKETS];   /* par catégorie et par largeur */
     double bus[VK_PROF_BUCKETS]; long bn[VK_PROF_BUCKETS]; long bops[VK_PROF_BUCKETS];
     long frames;
     double up_us, down_us, gap_us;   /* envois avant, relectures après, GPU inactif entre deux trames */

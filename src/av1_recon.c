@@ -1057,7 +1057,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     for (size_t k = 0; k < ns; k++) {
         steps[k].pc = &pcs[k];
         const VkPipe *pp = steps[k].pipe;   /* catégories du profilage GPU */
-        steps[k].tag = pp == &r->fused || pp == &r->inter || pp == &r->fusedclk || pp == &r->fusedtrc || pp == &r->pred || pp == &r->mc || pp == &r->resid || pp == &r->comp ? 1 :
+        steps[k].tag = pp == &r->inter ? 8 : pp == &r->pred ? 9 : pp == &r->mc ? 10 : pp == &r->resid ? 11 : pp == &r->comp ? 12 :
+                       pp == &r->fused || pp == &r->fusedclk || pp == &r->fusedtrc ? 1 :
                        pp == &r->lf || pp == &r->lfm ? 2 : pp == &r->cdef || pp == &r->cdefm || pp == &r->copy ? 3 : pp == &r->lr || pp == &r->copy2 ? 4 :
                        pp == &r->refcopy ? 5 : pp == &r->out8 ? 6 : 7;
     }

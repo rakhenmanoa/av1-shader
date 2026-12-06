@@ -677,7 +677,7 @@ int main(int argc, char **argv)
         { const double *q = av1p1_timers();
     { const VkProf *pf = vk_prof();
       if (pf->frames) {
-          static const char *nm[VK_PROF_TAGS] = { "début", "niveaux", "déblocage", "CDEF", "restauration", "copie vers l'atlas", "sortie 8 bits", "envoi des références" };
+          static const char *nm[VK_PROF_TAGS] = { "début", "niveaux", "déblocage", "CDEF", "restauration", "copie vers l'atlas", "sortie 8 bits", "envoi des références", "niveaux : inter", "niveaux : prédiction (non fusionné)", "niveaux : MC (non fusionné)", "niveaux : résidu (non fusionné)", "niveaux : composées (non fusionné)" };
           printf("GPU par étape (µs/trame, %ld trames) :", pf->frames);
           for (int t = 0; t < VK_PROF_TAGS; t++) if (pf->n[t]) printf(" %s %.0f (%.1f étapes)", nm[t], pf->us[t] / pf->frames, (double)pf->n[t] / pf->frames);
           printf("\nGPU hors étapes (µs/trame) : envois %.0f, relectures %.0f, inactif entre deux trames %.0f", pf->up_us / pf->frames, pf->down_us / pf->frames, pf->gap_us / pf->frames);
@@ -685,6 +685,15 @@ int main(int argc, char **argv)
           static const char *bk[VK_PROF_BUCKETS] = { "<16", "<64", "<256", "<1k", "<4k", "<16k", "<64k", ">=64k" };
           for (int b = 0; b < VK_PROF_BUCKETS; b++) if (pf->bn[b]) printf(" [%s : %.1f niveaux/trame, %.0f µs/trame, %.1f µs/niveau]", bk[b], (double)pf->bn[b] / pf->frames, pf->bus[b] / pf->frames, pf->bus[b] / pf->bn[b]);
           printf("\n");
+          for (int t = 1; t < VK_PROF_TAGS; t++) {
+              if (t >= 2 && t < 8) continue;
+              int any = 0;
+              for (int b = 0; b < VK_PROF_BUCKETS; b++) any |= pf->kn[t][b] != 0;
+              if (!any) continue;
+              printf("  %s par largeur :", nm[t]);
+              for (int b = 0; b < VK_PROF_BUCKETS; b++) if (pf->kn[t][b]) printf(" [%s : %.1f/trame, %.0f us/trame]", bk[b], (double)pf->kn[t][b] / pf->frames, pf->kus[t][b] / pf->frames);
+              printf("\n");
+          }
       }
       if (n_seen) printf("Trames sans référence à la précédente : %.1f %%, jamais référencées : %.1f %%\n", 100.0 * n_indep / n_seen, 100.0 * n_nonref / n_seen);
     }

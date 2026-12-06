@@ -410,6 +410,7 @@ static void prof_read(VkCtx *ctx, int s)
         const int t = prof_tag[s][i] < VK_PROF_TAGS ? prof_tag[s][i] : 0;
         prof.us[t] += us; prof.n[t]++;
         if (t == 1) { const int b = prof_bucket(prof_aux[s][i]); prof.bus[b] += us; prof.bn[b]++; prof.bops[b] += prof_aux[s][i]; }
+        if (t == 1 || t >= 8) { const int b = prof_bucket(prof_aux[s][i]); prof.kus[t][b] += us; prof.kn[t][b]++; }
     }
     prof.frames++;
 }
