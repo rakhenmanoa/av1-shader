@@ -11,7 +11,15 @@ layout(push_constant) uniform PC { int iters; int used; int mode; int pad; } pc;
 #ifndef TSIZE
 #define TSIZE 4160
 #endif
+#ifdef GLOBAL_T
+layout(std430, set = 0, binding = 1) buffer Scr { int scr[]; };
+#define T_AT(i) scr[(gl_WorkGroupID.x & 1023u) * uint(TSIZE) + uint(i)]
+#define SYNC() { memoryBarrierBuffer(); barrier(); }
+#else
 shared int T[TSIZE];
+#define T_AT(i) T[i]
+#define SYNC() barrier()
+#endif
 void main()
 {
     const int lane = int(gl_LocalInvocationID.x);
@@ -20,13 +28,13 @@ void main()
     uint bad = 0u;
     for (int it = 0; it < pc.iters; it++) {
         const int p = int((wg * 2654435761u + uint(it) * 40503u) & 0xffffffu);
-        for (int i = lane; i < used; i += LSZ) T[i] = p + i;
-        barrier();
+        for (int i = lane; i < used; i += LSZ) T_AT(i) = p + i;
+        SYNC();
         for (int i = lane; i < used; i += LSZ) {
             const int j = (i * 37 + 11) % used;
-            if (T[j] != p + j) bad++;
+            if (T_AT(j) != p + j) bad++;
         }
-        barrier();
+        SYNC();
     }
     if (bad != 0u) {
         atomicAdd(err[0], bad);
