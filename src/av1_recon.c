@@ -799,8 +799,10 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     VkStep *steps = malloc(cap * sizeof(VkStep));
     PC *pcs = malloc(cap * sizeof(PC));
     r->st.n_levels = maxl;
-    const int dummy_lvl = getenv("AV1GPU_DUMMY") != NULL;
-    if (dummy_lvl) { cap += (size_t)maxl; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+    /* AV1GPU_DUMMY=n : n dispatches vides + barrières après chaque niveau (mesure ; diagnostic) */
+    const char *dummy_env = getenv("AV1GPU_DUMMY");
+    const int dummy_lvl = dummy_env ? (atoi(dummy_env) > 0 ? atoi(dummy_env) : 1) : 0;
+    if (dummy_lvl) { cap += (size_t)maxl * (size_t)dummy_lvl; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
     for (int u = 0; u < n_up; u++) {
         pcs[ns] = (PC){ { (int32_t)refsz, (int32_t)(u * refsz), (int32_t)(rslot[up_ref[u]] * refsz) } };
         steps[ns] = (VkStep){ &r->copyup, NULL, 1024, 1, 1 };
@@ -868,7 +870,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                 first_in_level = 0;
                 ns++;
             }
-            if (dummy_lvl) {   /* mesure : un dispatch vide + une barrière de plus par niveau */
+            for (int dd = 0; dd < dummy_lvl; dd++) {   /* mesure : dispatches vides + barrières de plus par niveau */
                 pcs[ns] = (PC){ { bdmax } };
                 steps[ns] = (VkStep){ &r->fused, NULL, 1, 1, 1 };
                 steps[ns].aux = 0;
