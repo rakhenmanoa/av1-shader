@@ -8,10 +8,10 @@ void dct32_odd(int c, int stride, int mn, int mx, int tx64)
 {
 
 
-    int in1  = T[c + ( 1 * stride)], in3  = T[c + ( 3 * stride)];
-    int in5  = T[c + ( 5 * stride)], in7  = T[c + ( 7 * stride)];
-    int in9  = T[c + ( 9 * stride)], in11 = T[c + (11 * stride)];
-    int in13 = T[c + (13 * stride)], in15 = T[c + (15 * stride)];
+    int in1  = T_(c + ( 1 * stride)), in3  = T_(c + ( 3 * stride));
+    int in5  = T_(c + ( 5 * stride)), in7  = T_(c + ( 7 * stride));
+    int in9  = T_(c + ( 9 * stride)), in11 = T_(c + (11 * stride));
+    int in13 = T_(c + (13 * stride)), in15 = T_(c + (15 * stride));
 
     int t16a, t17a, t18a, t19a, t20a, t21a, t22a, t23a;
     int t24a, t25a, t26a, t27a, t28a, t29a, t30a, t31a;
@@ -33,10 +33,10 @@ void dct32_odd(int c, int stride, int mn, int mx, int tx64)
         t30a = (in15 *  3035 + 2048) >> 12;
         t31a = (in1  *  4091 + 2048) >> 12;
     } else {
-        int in17 = T[c + (17 * stride)], in19 = T[c + (19 * stride)];
-        int in21 = T[c + (21 * stride)], in23 = T[c + (23 * stride)];
-        int in25 = T[c + (25 * stride)], in27 = T[c + (27 * stride)];
-        int in29 = T[c + (29 * stride)], in31 = T[c + (31 * stride)];
+        int in17 = T_(c + (17 * stride)), in19 = T_(c + (19 * stride));
+        int in21 = T_(c + (21 * stride)), in23 = T_(c + (23 * stride));
+        int in25 = T_(c + (25 * stride)), in27 = T_(c + (27 * stride));
+        int in29 = T_(c + (29 * stride)), in31 = T_(c + (31 * stride));
 
         t16a = ((in1  *   201         - in31 * (4091 - 4096) + 2048) >> 12) - in31;
         t17a = ((in17 * (3035 - 4096) - in15 *  2751         + 2048) >> 12) + in17;
@@ -135,36 +135,36 @@ void dct32_odd(int c, int stride, int mn, int mx, int tx64)
     t24a = ((t24  + t23 ) * 181 + 128) >> 8;
 
     // résultats de la moitié impaire, rangés dans les cases impaires (entrées déjà lues)
-    T[c + (1 * stride)] = t31;
-    T[c + (3 * stride)] = t30a;
-    T[c + (5 * stride)] = t29;
-    T[c + (7 * stride)] = t28a;
-    T[c + (9 * stride)] = t27;
-    T[c + (11 * stride)] = t26a;
-    T[c + (13 * stride)] = t25;
-    T[c + (15 * stride)] = t24a;
-    T[c + (17 * stride)] = t23a;
-    T[c + (19 * stride)] = t22;
-    T[c + (21 * stride)] = t21a;
-    T[c + (23 * stride)] = t20;
-    T[c + (25 * stride)] = t19a;
-    T[c + (27 * stride)] = t18;
-    T[c + (29 * stride)] = t17a;
-    T[c + (31 * stride)] = t16;
+    T_(c + (1 * stride)) = t31;
+    T_(c + (3 * stride)) = t30a;
+    T_(c + (5 * stride)) = t29;
+    T_(c + (7 * stride)) = t28a;
+    T_(c + (9 * stride)) = t27;
+    T_(c + (11 * stride)) = t26a;
+    T_(c + (13 * stride)) = t25;
+    T_(c + (15 * stride)) = t24a;
+    T_(c + (17 * stride)) = t23a;
+    T_(c + (19 * stride)) = t22;
+    T_(c + (21 * stride)) = t21a;
+    T_(c + (23 * stride)) = t20;
+    T_(c + (25 * stride)) = t19a;
+    T_(c + (27 * stride)) = t18;
+    T_(c + (29 * stride)) = t17a;
+    T_(c + (31 * stride)) = t16;
 }
 
 void dct64_odd(int c, int stride, int mn, int mx)
 {
 
 
-    int in1  = T[c + ( 1 * stride)], in3  = T[c + ( 3 * stride)];
-    int in5  = T[c + ( 5 * stride)], in7  = T[c + ( 7 * stride)];
-    int in9  = T[c + ( 9 * stride)], in11 = T[c + (11 * stride)];
-    int in13 = T[c + (13 * stride)], in15 = T[c + (15 * stride)];
-    int in17 = T[c + (17 * stride)], in19 = T[c + (19 * stride)];
-    int in21 = T[c + (21 * stride)], in23 = T[c + (23 * stride)];
-    int in25 = T[c + (25 * stride)], in27 = T[c + (27 * stride)];
-    int in29 = T[c + (29 * stride)], in31 = T[c + (31 * stride)];
+    int in1  = T_(c + ( 1 * stride)), in3  = T_(c + ( 3 * stride));
+    int in5  = T_(c + ( 5 * stride)), in7  = T_(c + ( 7 * stride));
+    int in9  = T_(c + ( 9 * stride)), in11 = T_(c + (11 * stride));
+    int in13 = T_(c + (13 * stride)), in15 = T_(c + (15 * stride));
+    int in17 = T_(c + (17 * stride)), in19 = T_(c + (19 * stride));
+    int in21 = T_(c + (21 * stride)), in23 = T_(c + (23 * stride));
+    int in25 = T_(c + (25 * stride)), in27 = T_(c + (27 * stride));
+    int in29 = T_(c + (29 * stride)), in31 = T_(c + (31 * stride));
 
     int t32a = (in1  *   101 + 2048) >> 12;
     int t33a = (in31 * -2824 + 2048) >> 12;
@@ -400,38 +400,38 @@ void dct64_odd(int c, int stride, int mn, int mx)
     t55a = ((t40  + t55 ) * 181 + 128) >> 8;
 
     // résultats de la moitié impaire, rangés dans les cases impaires (entrées déjà lues)
-    T[c + (1 * stride)] = t63a;
-    T[c + (3 * stride)] = t62;
-    T[c + (5 * stride)] = t61a;
-    T[c + (7 * stride)] = t60;
-    T[c + (9 * stride)] = t59a;
-    T[c + (11 * stride)] = t58;
-    T[c + (13 * stride)] = t57a;
-    T[c + (15 * stride)] = t56;
-    T[c + (17 * stride)] = t55a;
-    T[c + (19 * stride)] = t54;
-    T[c + (21 * stride)] = t53a;
-    T[c + (23 * stride)] = t52;
-    T[c + (25 * stride)] = t51a;
-    T[c + (27 * stride)] = t50;
-    T[c + (29 * stride)] = t49a;
-    T[c + (31 * stride)] = t48;
-    T[c + (33 * stride)] = t47;
-    T[c + (35 * stride)] = t46a;
-    T[c + (37 * stride)] = t45;
-    T[c + (39 * stride)] = t44a;
-    T[c + (41 * stride)] = t43;
-    T[c + (43 * stride)] = t42a;
-    T[c + (45 * stride)] = t41;
-    T[c + (47 * stride)] = t40a;
-    T[c + (49 * stride)] = t39;
-    T[c + (51 * stride)] = t38a;
-    T[c + (53 * stride)] = t37;
-    T[c + (55 * stride)] = t36a;
-    T[c + (57 * stride)] = t35;
-    T[c + (59 * stride)] = t34a;
-    T[c + (61 * stride)] = t33;
-    T[c + (63 * stride)] = t32a;
+    T_(c + (1 * stride)) = t63a;
+    T_(c + (3 * stride)) = t62;
+    T_(c + (5 * stride)) = t61a;
+    T_(c + (7 * stride)) = t60;
+    T_(c + (9 * stride)) = t59a;
+    T_(c + (11 * stride)) = t58;
+    T_(c + (13 * stride)) = t57a;
+    T_(c + (15 * stride)) = t56;
+    T_(c + (17 * stride)) = t55a;
+    T_(c + (19 * stride)) = t54;
+    T_(c + (21 * stride)) = t53a;
+    T_(c + (23 * stride)) = t52;
+    T_(c + (25 * stride)) = t51a;
+    T_(c + (27 * stride)) = t50;
+    T_(c + (29 * stride)) = t49a;
+    T_(c + (31 * stride)) = t48;
+    T_(c + (33 * stride)) = t47;
+    T_(c + (35 * stride)) = t46a;
+    T_(c + (37 * stride)) = t45;
+    T_(c + (39 * stride)) = t44a;
+    T_(c + (41 * stride)) = t43;
+    T_(c + (43 * stride)) = t42a;
+    T_(c + (45 * stride)) = t41;
+    T_(c + (47 * stride)) = t40a;
+    T_(c + (49 * stride)) = t39;
+    T_(c + (51 * stride)) = t38a;
+    T_(c + (53 * stride)) = t37;
+    T_(c + (55 * stride)) = t36a;
+    T_(c + (57 * stride)) = t35;
+    T_(c + (59 * stride)) = t34a;
+    T_(c + (61 * stride)) = t33;
+    T_(c + (63 * stride)) = t32a;
 }
 
 int ce[16], co[16];
@@ -442,14 +442,14 @@ void dct_combine_read(int c, int stride, int n, int hf)
     if (n == 32) {
         for (int i = 0; i < 8; i++) {
             int k = hf * 8 + i;
-            ce[i] = T[c + (2 * k) * stride];
-            co[i] = T[c + (2 * k + 1) * stride];
+            ce[i] = T_(c + (2 * k) * stride);
+            co[i] = T_(c + (2 * k + 1) * stride);
         }
     } else {
         for (int i = 0; i < 16; i++) {
             int k = hf * 16 + i;
-            ce[i] = T[c + (2 * k) * stride];
-            co[i] = T[c + (2 * k + 1) * stride];
+            ce[i] = T_(c + (2 * k) * stride);
+            co[i] = T_(c + (2 * k + 1) * stride);
         }
     }
 }
@@ -458,14 +458,14 @@ void dct_combine_write(int c, int stride, int n, int hf, int mn, int mx)
     if (n == 32) {
         for (int i = 0; i < 8; i++) {
             int k = hf * 8 + i;
-            T[c + k * stride] = CLIP(ce[i] + co[i]);
-            T[c + (31 - k) * stride] = CLIP(ce[i] - co[i]);
+            T_(c + k * stride) = CLIP(ce[i] + co[i]);
+            T_(c + (31 - k) * stride) = CLIP(ce[i] - co[i]);
         }
     } else {
         for (int i = 0; i < 16; i++) {
             int k = hf * 16 + i;
-            T[c + k * stride] = CLIP(ce[i] + co[i]);
-            T[c + (63 - k) * stride] = CLIP(ce[i] - co[i]);
+            T_(c + k * stride) = CLIP(ce[i] + co[i]);
+            T_(c + (63 - k) * stride) = CLIP(ce[i] - co[i]);
         }
     }
 }

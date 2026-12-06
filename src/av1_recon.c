@@ -28,6 +28,16 @@
 #define NSLOT 10
 
 /* tampons propres à une trame ; deux jeux pour avoir deux trames en vol sur le GPU */
+#ifdef AV1GPU_GLOBAL_T
+#define NB_F 10    /* 0..7 comme d'habitude, 8 (trace) inutilisé, 9 : brouillon T global */
+#define NB_FC 10
+#define GT_SLOTS 2048
+#define GT_ENTS 4160
+#else
+#define NB_F 8
+#define NB_FC 9
+#endif
+
 typedef struct FrameSet {
     VkBuf bops, bext, bpool, bpix, bac, bcoef, bref, bmask, blf, blev, bcdef, bpix2, blr, bpix3, bup, bout8;
     int have_bup, have_bufs;
@@ -55,6 +65,9 @@ struct Av1Recon {
     int discard;                /* personne ne lit les pixels : pas de relecture de l'image finale */   /* sortie 8 bits pour l'affichage ; garder aussi l'image complète */
     /* références gardées par le GPU : atlas de NSLOT trames (plans serrés) */
     VkBuf atlas;
+#ifdef AV1GPU_GLOBAL_T
+    VkBuf scr;                /* brouillon T des workgroupes en mémoire globale (Adreno) */
+#endif
     int atlas_ok, a_w, a_h;
     size_t refsz;
     size_t tpoff[3], tpcw[3];         /* géométrie d'un emplacement de l'atlas */
@@ -111,15 +124,19 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->refcopy, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
         vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48) ||
         vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48) ||
-        vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), 8, 72) ||
-        vk_pipe_create(vk, &r->inter, recon_inter_spv, sizeof(recon_inter_spv), 8, 72) ||
+        vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), NB_F, 72) ||
+        vk_pipe_create(vk, &r->inter, recon_inter_spv, sizeof(recon_inter_spv), NB_F, 72) ||
         (getenv("AV1GPU_CLOCK") && vk->has_clock &&
-         (r->clk = 1, vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), 9, 72))) ||
+         (r->clk = 1, vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), NB_FC, 72))) ||
         (getenv("AV1GPU_TRACE") &&
-         (r->trc = 1, vk_pipe_create(vk, &r->fusedtrc, recon_fused_trc_spv, sizeof(recon_fused_trc_spv), 9, 72)))) {
+         (r->trc = 1, vk_pipe_create(vk, &r->fusedtrc, recon_fused_trc_spv, sizeof(recon_fused_trc_spv), NB_FC, 72)))) {
         free(r);
         return NULL;
     }
+#ifdef AV1GPU_GLOBAL_T
+    if (vk_buf_create(vk, &r->scr, (VkDeviceSize)GT_SLOTS * GT_ENTS * 4)) { free(r); return NULL; }
+    r->scr.persist = 1; r->scr.no_up = 1; r->scr.no_down = 1;
+#endif
     return r;
 }
 
@@ -215,6 +232,9 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->out8);
     vk_pipe_destroy(r->vk, &r->fused);
     vk_pipe_destroy(r->vk, &r->inter);
+#ifdef AV1GPU_GLOBAL_T
+    vk_buf_destroy(r->vk, &r->scr);
+#endif
     if (r->clk) vk_pipe_destroy(r->vk, &r->fusedclk);
     if (r->trc) vk_pipe_destroy(r->vk, &r->fusedtrc);
     vk_buf_destroy(r->vk, &r->bpres);
@@ -806,13 +826,21 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     VkBuf *bc[6] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
     vk_pipe_bind(vk, &r->comp, bc);
     if (r->fuse) {
-        VkBuf *bf[8] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb };
+#ifdef AV1GPU_GLOBAL_T
+        VkBuf *bf[NB_F] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->scr, &r->scr };
+#else
+        VkBuf *bf[NB_F] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb };
+#endif
         vk_pipe_bind(vk, &r->fused, bf);
         vk_pipe_bind(vk, &r->inter, bf);
         if ((r->clk || r->trc) && !vk_buf_reserve(vk, &r->F->bdbg, 2048)) {
             memset(r->F->bdbg.map, 0, 2048);
             r->F->clk_pending = 1;
-            VkBuf *bfc[9] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
+#ifdef AV1GPU_GLOBAL_T
+            VkBuf *bfc[NB_FC] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg, &r->scr };
+#else
+            VkBuf *bfc[NB_FC] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
+#endif
             vk_pipe_bind(vk, r->clk ? &r->fusedclk : &r->fusedtrc, bfc);
         }
     }

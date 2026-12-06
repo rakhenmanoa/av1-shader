@@ -1,4 +1,7 @@
 #version 450
+#ifndef BAR
+#define BAR() barrier()
+#endif
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_GOOGLE_include_directive : require
 /*
@@ -64,7 +67,7 @@ uint fz_wg, fz_gid;
 #ifndef TSIZE
 #define TSIZE 4096
 #endif
-shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#include "tmem.glsl"
 #endif
 #define WG_X fz_wg
 #define GID_X fz_gid
@@ -130,10 +133,13 @@ shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx 
 void main()
 {
 #ifdef TFILL
-    for (int tf = int(gl_LocalInvocationID.x); tf < TSIZE; tf += 64) T[tf] = TFILL;
-    barrier();
+    for (int tf = int(gl_LocalInvocationID.x); tf < TSIZE; tf += 64) T_(tf) = TFILL;
+    BAR();
 #endif
     uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+#ifdef GLOBAL_T
+    g_tb = (1024u + (wg & 1023u)) * 4160u;   /* moitié haute : l'inter peut tourner en même temps que le fusionné */
+#endif
     if (wg < fpc.mc_n) {
         pc_mc = GenPC(fpc.bitdepth_max, fpc.mc_base, fpc.poff0, fpc.poff1, fpc.poff2,
                       fpc.pst0, fpc.pst1, fpc.pst2, 0, 0);

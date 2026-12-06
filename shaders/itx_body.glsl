@@ -1,3 +1,6 @@
+#ifndef BAR
+#define BAR() barrier()
+#endif
 #ifndef PIX_WR
 #define PIX_WR(i, v) pix[i] = uint16_t(uint(v))
 #endif
@@ -71,7 +74,7 @@ int rdcoef(TxBlock b, int i)
 #define NCOEF(b) ((b).ncoef)
 #ifdef PRED_PAR
 bool g_itx_pr;   // résidu joint : la prédiction est dans T[PR_BASE + y * w + x]
-#define CUR_PX(idx, row, col, w) (g_itx_pr ? T[PR_BASE + (row) * (w) + (col)] : int(uint(pix[idx])))
+#define CUR_PX(idx, row, col, w) (g_itx_pr ? T_(PR_BASE + (row) * (w) + (col)) : int(uint(pix[idx])))
 #else
 #define CUR_PX(idx, row, col, w) int(uint(pix[idx]))
 #endif
@@ -111,7 +114,7 @@ TxBlock load_block() { return blk[pc.block_base + WG_X]; }
 #ifndef TSIZE
 #define TSIZE 4160   /* 64 lignes de 65 (itx) */
 #endif
-shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#include "tmem.glsl"
 #endif
 
 #include "itx_1d.glsl"
@@ -170,14 +173,14 @@ void put_all(TxBlock b, int lw, int n, int dcv, bool use_dc)
         for (int u = 0; u < 8; u++) {
             int i = i0 + u * 64;
             if (i < n) {
-                int v = use_dc ? dcv : (T[(i >> (lw + 2)) * P + (i & (w - 1))] + 8) >> 4;
+                int v = use_dc ? dcv : (T_((i >> (lw + 2)) * P + (i & (w - 1))) + 8) >> 4;
                 { const int nv_ = clamp(cur[u] + v, 0, pc.bitdepth_max); TRCW(int(idx[u]), nv_, 2u); PIX_WR(idx[u], nv_); }
             }
         }
 #else
         for (int u = 0; u < 8; u++) {
             int i = i0 + u * 64;
-            if (i < n) PUT_RES(i >> (lw + 2), i & (w - 1), use_dc ? dcv : (T[(i >> (lw + 2)) * P + (i & (w - 1))] + 8) >> 4);
+            if (i < n) PUT_RES(i >> (lw + 2), i & (w - 1), use_dc ? dcv : (T_((i >> (lw + 2)) * P + (i & (w - 1))) + 8) >> 4);
         }
 #endif
     }
@@ -188,7 +191,7 @@ void put_all(TxBlock b, int lw, int n, int dcv, bool use_dc)
 uint itx_ck;
 void itx_mark(int bk, int ph)
 {
-    barrier();
+    BAR();
     uint t = clk_now();
     if (bk >= 0 && ph > 0 && gl_LocalInvocationID.x == 0u) atomicAdd(dbg[40 + bk * 8 + ph - 1], (t - itx_ck) >> 4);
     itx_ck = t;
@@ -216,15 +219,15 @@ void main()
     if (txtp == 16) {
         if (tid < 4) {
             for (int x = 0; x < 4; x++)
-                T[tid * 4 + x] = rdcoef(b, tid + x * 4) >> 2;
+                T_(tid * 4 + x) = rdcoef(b, tid + x * 4) >> 2;
             dav1d_inv_wht4_1d_c(tid * 4, 1);
         }
-        barrier();
+        BAR();
         if (tid < 4)
             dav1d_inv_wht4_1d_c(tid, 4);
-        barrier();
+        BAR();
         if (tid < 16)
-            PUT_RES4(tid >> 2, tid & 3, T[tid]);
+            PUT_RES4(tid >> 2, tid & 3, T_(tid));
         return;
     }
 
@@ -269,8 +272,8 @@ void main()
     // Coefficients dans T (disposition coef[y + x * sh] -> T[y * P + x]) : zéros
     // partout, puis seulement les coefficients possiblement non nuls (ncoef),
     // répartis sur les 64 invocations, 4 lectures lancées ensemble
-    for (int i = tid; i < h * P; i += 64) T[i] = 0;
-    barrier();
+    for (int i = tid; i < h * P; i += 64) T_(i) = 0;
+    BAR();
     {
         int nc = min(NCOEF(b), sh * sw);
         for (int i0 = tid; i0 < nc; i0 += 256) {
@@ -280,12 +283,12 @@ void main()
                 int i = i0 + u * 64;
                 if (i < nc) {
                     int x = i / sh, y = i - x * sh;
-                    T[y * P + x] = rect2 ? (v[u] * 181 + 128) >> 8 : v[u];
+                    T_(y * P + x) = rect2 ? (v[u] * 181 + 128) >> 8 : v[u];
                 }
             }
         }
     }
-    barrier();
+    BAR();
     ITX_MARK(2);   // mise à zéro et lecture des coefficients
 
     // Passe 1 : lignes (transformée horizontale). Répartie : ligne tid & 31,
@@ -295,23 +298,23 @@ void main()
         bool act = r < sh;
         int base = r * P;
         if (act) dct_half(lw, hf, base, 1, row_min, row_max);
-        barrier();
+        BAR();
         if (act) dct_combine_read(base, 1, w, hf);
-        barrier();
+        BAR();
         if (act) dct_combine_write(base, 1, w, hf, row_min, row_max);
-        barrier();
+        BAR();
         if (act)
             for (int x = hf; x < w; x += 2)
-                T[base + x] = clamp((T[base + x] + rnd) >> shift, col_min, col_max);
+                T_(base + x) = clamp((T_(base + x) + rnd) >> shift, col_min, col_max);
     } else {
         if (tid < sh) {
             int base = tid * P;
             run1d(lw, H_TYPE[txtp], base, 1, row_min, row_max);
             for (int x = 0; x < w; x++)
-                T[base + x] = clamp((T[base + x] + rnd) >> shift, col_min, col_max);
+                T_(base + x) = clamp((T_(base + x) + rnd) >> shift, col_min, col_max);
         }
     }
-    barrier();
+    BAR();
     ITX_MARK(3);   // lignes
 
     // Passe 2 : colonnes (transformée verticale)
@@ -319,15 +322,15 @@ void main()
         int col = tid & 31, hf = tid >> 5;
         bool act = col < w;
         if (act) dct_half(lh, hf, col, P, col_min, col_max);
-        barrier();
+        BAR();
         if (act) dct_combine_read(col, P, h, hf);
-        barrier();
+        BAR();
         if (act) dct_combine_write(col, P, h, hf, col_min, col_max);
     } else {
         if (tid < w)
             run1d(lh, V_TYPE[txtp], tid, P, col_min, col_max);
     }
-    barrier();
+    BAR();
 
     ITX_MARK(4);   // colonnes
     put_all(b, lw, w * h, 0, false);

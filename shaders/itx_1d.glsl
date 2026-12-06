@@ -33,7 +33,7 @@ inv_dct4_1d_internal_c(int c, int stride,
                        int mn, int mx, int tx64)
 {
 
-    int in0 = T[c + (0 * stride)], in1 = T[c + (1 * stride)];
+    int in0 = T_(c + (0 * stride)), in1 = T_(c + (1 * stride));
 
     int t0, t1, t2, t3;
     if (tx64 != 0) {
@@ -41,7 +41,7 @@ inv_dct4_1d_internal_c(int c, int stride,
         t2 = (in1 * 1567 + 2048) >> 12;
         t3 = (in1 * 3784 + 2048) >> 12;
     } else {
-        int in2 = T[c + (2 * stride)], in3 = T[c + (3 * stride)];
+        int in2 = T_(c + (2 * stride)), in3 = T_(c + (3 * stride));
 
         t0 = ((in0 + in2) * 181 + 128) >> 8;
         t1 = ((in0 - in2) * 181 + 128) >> 8;
@@ -49,10 +49,10 @@ inv_dct4_1d_internal_c(int c, int stride,
         t3 = ((in1 * (3784 - 4096) + in3 *  1567         + 2048) >> 12) + in1;
     }
 
-    T[c + (0 * stride)] = CLIP(t0 + t3);
-    T[c + (1 * stride)] = CLIP(t1 + t2);
-    T[c + (2 * stride)] = CLIP(t1 - t2);
-    T[c + (3 * stride)] = CLIP(t0 - t3);
+    T_(c + (0 * stride)) = CLIP(t0 + t3);
+    T_(c + (1 * stride)) = CLIP(t1 + t2);
+    T_(c + (2 * stride)) = CLIP(t1 - t2);
+    T_(c + (3 * stride)) = CLIP(t0 - t3);
 }
 
 void inv_dct4_1d_c(int c, int stride,
@@ -68,7 +68,7 @@ inv_dct8_1d_internal_c(int c, int stride,
 
     inv_dct4_1d_internal_c(c, stride << 1, mn, mx, tx64);
 
-    int in1 = T[c + (1 * stride)], in3 = T[c + (3 * stride)];
+    int in1 = T_(c + (1 * stride)), in3 = T_(c + (3 * stride));
 
     int t4a, t5a, t6a, t7a;
     if (tx64 != 0) {
@@ -77,7 +77,7 @@ inv_dct8_1d_internal_c(int c, int stride,
         t6a = (in3 *  3406 + 2048) >> 12;
         t7a = (in1 *  4017 + 2048) >> 12;
     } else {
-        int in5 = T[c + (5 * stride)], in7 = T[c + (7 * stride)];
+        int in5 = T_(c + (5 * stride)), in7 = T_(c + (7 * stride));
 
         t4a = ((in1 *   799         - in7 * (4017 - 4096) + 2048) >> 12) - in7;
         t5a =  (in5 *  1703         - in3 *  1138         + 1024) >> 11;
@@ -93,19 +93,19 @@ inv_dct8_1d_internal_c(int c, int stride,
     int t5  = ((t6a - t5a) * 181 + 128) >> 8;
     int t6  = ((t6a + t5a) * 181 + 128) >> 8;
 
-    int t0 = T[c + (0 * stride)];
-    int t1 = T[c + (2 * stride)];
-    int t2 = T[c + (4 * stride)];
-    int t3 = T[c + (6 * stride)];
+    int t0 = T_(c + (0 * stride));
+    int t1 = T_(c + (2 * stride));
+    int t2 = T_(c + (4 * stride));
+    int t3 = T_(c + (6 * stride));
 
-    T[c + (0 * stride)] = CLIP(t0 + t7);
-    T[c + (1 * stride)] = CLIP(t1 + t6);
-    T[c + (2 * stride)] = CLIP(t2 + t5);
-    T[c + (3 * stride)] = CLIP(t3 + t4);
-    T[c + (4 * stride)] = CLIP(t3 - t4);
-    T[c + (5 * stride)] = CLIP(t2 - t5);
-    T[c + (6 * stride)] = CLIP(t1 - t6);
-    T[c + (7 * stride)] = CLIP(t0 - t7);
+    T_(c + (0 * stride)) = CLIP(t0 + t7);
+    T_(c + (1 * stride)) = CLIP(t1 + t6);
+    T_(c + (2 * stride)) = CLIP(t2 + t5);
+    T_(c + (3 * stride)) = CLIP(t3 + t4);
+    T_(c + (4 * stride)) = CLIP(t3 - t4);
+    T_(c + (5 * stride)) = CLIP(t2 - t5);
+    T_(c + (6 * stride)) = CLIP(t1 - t6);
+    T_(c + (7 * stride)) = CLIP(t0 - t7);
 }
 
 void inv_dct8_1d_c(int c, int stride,
@@ -121,8 +121,8 @@ inv_dct16_1d_internal_c(int c, int stride,
 
     inv_dct8_1d_internal_c(c, stride << 1, mn, mx, tx64);
 
-    int in1 = T[c + (1 * stride)], in3 = T[c + (3 * stride)];
-    int in5 = T[c + (5 * stride)], in7 = T[c + (7 * stride)];
+    int in1 = T_(c + (1 * stride)), in3 = T_(c + (3 * stride));
+    int in5 = T_(c + (5 * stride)), in7 = T_(c + (7 * stride));
 
     int t8a, t9a, t10a, t11a, t12a, t13a, t14a, t15a;
     if (tx64 != 0) {
@@ -135,8 +135,8 @@ inv_dct16_1d_internal_c(int c, int stride,
         t14a = (in7 *  3166 + 2048) >> 12;
         t15a = (in1 *  4076 + 2048) >> 12;
     } else {
-        int in9  = T[c + ( 9 * stride)], in11 = T[c + (11 * stride)];
-        int in13 = T[c + (13 * stride)], in15 = T[c + (15 * stride)];
+        int in9  = T_(c + ( 9 * stride)), in11 = T_(c + (11 * stride));
+        int in13 = T_(c + (13 * stride)), in15 = T_(c + (15 * stride));
 
         t8a  = ((in1  *   401         - in15 * (4076 - 4096) + 2048) >> 12) - in15;
         t9a  =  (in9  *  1583         - in7  *  1299         + 1024) >> 11;
@@ -176,31 +176,31 @@ inv_dct16_1d_internal_c(int c, int stride,
     t11  = ((t12a - t11a) * 181 + 128) >> 8;
     t12  = ((t12a + t11a) * 181 + 128) >> 8;
 
-    int t0 = T[c + ( 0 * stride)];
-    int t1 = T[c + ( 2 * stride)];
-    int t2 = T[c + ( 4 * stride)];
-    int t3 = T[c + ( 6 * stride)];
-    int t4 = T[c + ( 8 * stride)];
-    int t5 = T[c + (10 * stride)];
-    int t6 = T[c + (12 * stride)];
-    int t7 = T[c + (14 * stride)];
+    int t0 = T_(c + ( 0 * stride));
+    int t1 = T_(c + ( 2 * stride));
+    int t2 = T_(c + ( 4 * stride));
+    int t3 = T_(c + ( 6 * stride));
+    int t4 = T_(c + ( 8 * stride));
+    int t5 = T_(c + (10 * stride));
+    int t6 = T_(c + (12 * stride));
+    int t7 = T_(c + (14 * stride));
 
-    T[c + ( 0 * stride)] = CLIP(t0 + t15a);
-    T[c + ( 1 * stride)] = CLIP(t1 + t14);
-    T[c + ( 2 * stride)] = CLIP(t2 + t13a);
-    T[c + ( 3 * stride)] = CLIP(t3 + t12);
-    T[c + ( 4 * stride)] = CLIP(t4 + t11);
-    T[c + ( 5 * stride)] = CLIP(t5 + t10a);
-    T[c + ( 6 * stride)] = CLIP(t6 + t9);
-    T[c + ( 7 * stride)] = CLIP(t7 + t8a);
-    T[c + ( 8 * stride)] = CLIP(t7 - t8a);
-    T[c + ( 9 * stride)] = CLIP(t6 - t9);
-    T[c + (10 * stride)] = CLIP(t5 - t10a);
-    T[c + (11 * stride)] = CLIP(t4 - t11);
-    T[c + (12 * stride)] = CLIP(t3 - t12);
-    T[c + (13 * stride)] = CLIP(t2 - t13a);
-    T[c + (14 * stride)] = CLIP(t1 - t14);
-    T[c + (15 * stride)] = CLIP(t0 - t15a);
+    T_(c + ( 0 * stride)) = CLIP(t0 + t15a);
+    T_(c + ( 1 * stride)) = CLIP(t1 + t14);
+    T_(c + ( 2 * stride)) = CLIP(t2 + t13a);
+    T_(c + ( 3 * stride)) = CLIP(t3 + t12);
+    T_(c + ( 4 * stride)) = CLIP(t4 + t11);
+    T_(c + ( 5 * stride)) = CLIP(t5 + t10a);
+    T_(c + ( 6 * stride)) = CLIP(t6 + t9);
+    T_(c + ( 7 * stride)) = CLIP(t7 + t8a);
+    T_(c + ( 8 * stride)) = CLIP(t7 - t8a);
+    T_(c + ( 9 * stride)) = CLIP(t6 - t9);
+    T_(c + (10 * stride)) = CLIP(t5 - t10a);
+    T_(c + (11 * stride)) = CLIP(t4 - t11);
+    T_(c + (12 * stride)) = CLIP(t3 - t12);
+    T_(c + (13 * stride)) = CLIP(t2 - t13a);
+    T_(c + (14 * stride)) = CLIP(t1 - t14);
+    T_(c + (15 * stride)) = CLIP(t0 - t15a);
 }
 
 void inv_dct16_1d_c(int c, int stride,
@@ -216,10 +216,10 @@ inv_dct32_1d_internal_c(int c, int stride,
 
     inv_dct16_1d_internal_c(c, stride << 1, mn, mx, tx64);
 
-    int in1  = T[c + ( 1 * stride)], in3  = T[c + ( 3 * stride)];
-    int in5  = T[c + ( 5 * stride)], in7  = T[c + ( 7 * stride)];
-    int in9  = T[c + ( 9 * stride)], in11 = T[c + (11 * stride)];
-    int in13 = T[c + (13 * stride)], in15 = T[c + (15 * stride)];
+    int in1  = T_(c + ( 1 * stride)), in3  = T_(c + ( 3 * stride));
+    int in5  = T_(c + ( 5 * stride)), in7  = T_(c + ( 7 * stride));
+    int in9  = T_(c + ( 9 * stride)), in11 = T_(c + (11 * stride));
+    int in13 = T_(c + (13 * stride)), in15 = T_(c + (15 * stride));
 
     int t16a, t17a, t18a, t19a, t20a, t21a, t22a, t23a;
     int t24a, t25a, t26a, t27a, t28a, t29a, t30a, t31a;
@@ -241,10 +241,10 @@ inv_dct32_1d_internal_c(int c, int stride,
         t30a = (in15 *  3035 + 2048) >> 12;
         t31a = (in1  *  4091 + 2048) >> 12;
     } else {
-        int in17 = T[c + (17 * stride)], in19 = T[c + (19 * stride)];
-        int in21 = T[c + (21 * stride)], in23 = T[c + (23 * stride)];
-        int in25 = T[c + (25 * stride)], in27 = T[c + (27 * stride)];
-        int in29 = T[c + (29 * stride)], in31 = T[c + (31 * stride)];
+        int in17 = T_(c + (17 * stride)), in19 = T_(c + (19 * stride));
+        int in21 = T_(c + (21 * stride)), in23 = T_(c + (23 * stride));
+        int in25 = T_(c + (25 * stride)), in27 = T_(c + (27 * stride));
+        int in29 = T_(c + (29 * stride)), in31 = T_(c + (31 * stride));
 
         t16a = ((in1  *   201         - in31 * (4091 - 4096) + 2048) >> 12) - in31;
         t17a = ((in17 * (3035 - 4096) - in15 *  2751         + 2048) >> 12) + in17;
@@ -342,55 +342,55 @@ inv_dct32_1d_internal_c(int c, int stride,
     t23a = ((t24  - t23 ) * 181 + 128) >> 8;
     t24a = ((t24  + t23 ) * 181 + 128) >> 8;
 
-    int t0  = T[c + ( 0 * stride)];
-    int t1  = T[c + ( 2 * stride)];
-    int t2  = T[c + ( 4 * stride)];
-    int t3  = T[c + ( 6 * stride)];
-    int t4  = T[c + ( 8 * stride)];
-    int t5  = T[c + (10 * stride)];
-    int t6  = T[c + (12 * stride)];
-    int t7  = T[c + (14 * stride)];
-    int t8  = T[c + (16 * stride)];
-    int t9  = T[c + (18 * stride)];
-    int t10 = T[c + (20 * stride)];
-    int t11 = T[c + (22 * stride)];
-    int t12 = T[c + (24 * stride)];
-    int t13 = T[c + (26 * stride)];
-    int t14 = T[c + (28 * stride)];
-    int t15 = T[c + (30 * stride)];
+    int t0  = T_(c + ( 0 * stride));
+    int t1  = T_(c + ( 2 * stride));
+    int t2  = T_(c + ( 4 * stride));
+    int t3  = T_(c + ( 6 * stride));
+    int t4  = T_(c + ( 8 * stride));
+    int t5  = T_(c + (10 * stride));
+    int t6  = T_(c + (12 * stride));
+    int t7  = T_(c + (14 * stride));
+    int t8  = T_(c + (16 * stride));
+    int t9  = T_(c + (18 * stride));
+    int t10 = T_(c + (20 * stride));
+    int t11 = T_(c + (22 * stride));
+    int t12 = T_(c + (24 * stride));
+    int t13 = T_(c + (26 * stride));
+    int t14 = T_(c + (28 * stride));
+    int t15 = T_(c + (30 * stride));
 
-    T[c + ( 0 * stride)] = CLIP(t0  + t31);
-    T[c + ( 1 * stride)] = CLIP(t1  + t30a);
-    T[c + ( 2 * stride)] = CLIP(t2  + t29);
-    T[c + ( 3 * stride)] = CLIP(t3  + t28a);
-    T[c + ( 4 * stride)] = CLIP(t4  + t27);
-    T[c + ( 5 * stride)] = CLIP(t5  + t26a);
-    T[c + ( 6 * stride)] = CLIP(t6  + t25);
-    T[c + ( 7 * stride)] = CLIP(t7  + t24a);
-    T[c + ( 8 * stride)] = CLIP(t8  + t23a);
-    T[c + ( 9 * stride)] = CLIP(t9  + t22);
-    T[c + (10 * stride)] = CLIP(t10 + t21a);
-    T[c + (11 * stride)] = CLIP(t11 + t20);
-    T[c + (12 * stride)] = CLIP(t12 + t19a);
-    T[c + (13 * stride)] = CLIP(t13 + t18);
-    T[c + (14 * stride)] = CLIP(t14 + t17a);
-    T[c + (15 * stride)] = CLIP(t15 + t16);
-    T[c + (16 * stride)] = CLIP(t15 - t16);
-    T[c + (17 * stride)] = CLIP(t14 - t17a);
-    T[c + (18 * stride)] = CLIP(t13 - t18);
-    T[c + (19 * stride)] = CLIP(t12 - t19a);
-    T[c + (20 * stride)] = CLIP(t11 - t20);
-    T[c + (21 * stride)] = CLIP(t10 - t21a);
-    T[c + (22 * stride)] = CLIP(t9  - t22);
-    T[c + (23 * stride)] = CLIP(t8  - t23a);
-    T[c + (24 * stride)] = CLIP(t7  - t24a);
-    T[c + (25 * stride)] = CLIP(t6  - t25);
-    T[c + (26 * stride)] = CLIP(t5  - t26a);
-    T[c + (27 * stride)] = CLIP(t4  - t27);
-    T[c + (28 * stride)] = CLIP(t3  - t28a);
-    T[c + (29 * stride)] = CLIP(t2  - t29);
-    T[c + (30 * stride)] = CLIP(t1  - t30a);
-    T[c + (31 * stride)] = CLIP(t0  - t31);
+    T_(c + ( 0 * stride)) = CLIP(t0  + t31);
+    T_(c + ( 1 * stride)) = CLIP(t1  + t30a);
+    T_(c + ( 2 * stride)) = CLIP(t2  + t29);
+    T_(c + ( 3 * stride)) = CLIP(t3  + t28a);
+    T_(c + ( 4 * stride)) = CLIP(t4  + t27);
+    T_(c + ( 5 * stride)) = CLIP(t5  + t26a);
+    T_(c + ( 6 * stride)) = CLIP(t6  + t25);
+    T_(c + ( 7 * stride)) = CLIP(t7  + t24a);
+    T_(c + ( 8 * stride)) = CLIP(t8  + t23a);
+    T_(c + ( 9 * stride)) = CLIP(t9  + t22);
+    T_(c + (10 * stride)) = CLIP(t10 + t21a);
+    T_(c + (11 * stride)) = CLIP(t11 + t20);
+    T_(c + (12 * stride)) = CLIP(t12 + t19a);
+    T_(c + (13 * stride)) = CLIP(t13 + t18);
+    T_(c + (14 * stride)) = CLIP(t14 + t17a);
+    T_(c + (15 * stride)) = CLIP(t15 + t16);
+    T_(c + (16 * stride)) = CLIP(t15 - t16);
+    T_(c + (17 * stride)) = CLIP(t14 - t17a);
+    T_(c + (18 * stride)) = CLIP(t13 - t18);
+    T_(c + (19 * stride)) = CLIP(t12 - t19a);
+    T_(c + (20 * stride)) = CLIP(t11 - t20);
+    T_(c + (21 * stride)) = CLIP(t10 - t21a);
+    T_(c + (22 * stride)) = CLIP(t9  - t22);
+    T_(c + (23 * stride)) = CLIP(t8  - t23a);
+    T_(c + (24 * stride)) = CLIP(t7  - t24a);
+    T_(c + (25 * stride)) = CLIP(t6  - t25);
+    T_(c + (26 * stride)) = CLIP(t5  - t26a);
+    T_(c + (27 * stride)) = CLIP(t4  - t27);
+    T_(c + (28 * stride)) = CLIP(t3  - t28a);
+    T_(c + (29 * stride)) = CLIP(t2  - t29);
+    T_(c + (30 * stride)) = CLIP(t1  - t30a);
+    T_(c + (31 * stride)) = CLIP(t0  - t31);
 }
 
 void inv_dct32_1d_c(int c, int stride,
@@ -405,14 +405,14 @@ void inv_dct64_1d_c(int c, int stride,
 
     inv_dct32_1d_internal_c(c, stride << 1, mn, mx, 1);
 
-    int in1  = T[c + ( 1 * stride)], in3  = T[c + ( 3 * stride)];
-    int in5  = T[c + ( 5 * stride)], in7  = T[c + ( 7 * stride)];
-    int in9  = T[c + ( 9 * stride)], in11 = T[c + (11 * stride)];
-    int in13 = T[c + (13 * stride)], in15 = T[c + (15 * stride)];
-    int in17 = T[c + (17 * stride)], in19 = T[c + (19 * stride)];
-    int in21 = T[c + (21 * stride)], in23 = T[c + (23 * stride)];
-    int in25 = T[c + (25 * stride)], in27 = T[c + (27 * stride)];
-    int in29 = T[c + (29 * stride)], in31 = T[c + (31 * stride)];
+    int in1  = T_(c + ( 1 * stride)), in3  = T_(c + ( 3 * stride));
+    int in5  = T_(c + ( 5 * stride)), in7  = T_(c + ( 7 * stride));
+    int in9  = T_(c + ( 9 * stride)), in11 = T_(c + (11 * stride));
+    int in13 = T_(c + (13 * stride)), in15 = T_(c + (15 * stride));
+    int in17 = T_(c + (17 * stride)), in19 = T_(c + (19 * stride));
+    int in21 = T_(c + (21 * stride)), in23 = T_(c + (23 * stride));
+    int in25 = T_(c + (25 * stride)), in27 = T_(c + (27 * stride));
+    int in29 = T_(c + (29 * stride)), in31 = T_(c + (31 * stride));
 
     int t32a = (in1  *   101 + 2048) >> 12;
     int t33a = (in31 * -2824 + 2048) >> 12;
@@ -647,103 +647,103 @@ void inv_dct64_1d_c(int c, int stride,
     t54  = ((t41a + t54a) * 181 + 128) >> 8;
     t55a = ((t40  + t55 ) * 181 + 128) >> 8;
 
-    int t0  = T[c + ( 0 * stride)];
-    int t1  = T[c + ( 2 * stride)];
-    int t2  = T[c + ( 4 * stride)];
-    int t3  = T[c + ( 6 * stride)];
-    int t4  = T[c + ( 8 * stride)];
-    int t5  = T[c + (10 * stride)];
-    int t6  = T[c + (12 * stride)];
-    int t7  = T[c + (14 * stride)];
-    int t8  = T[c + (16 * stride)];
-    int t9  = T[c + (18 * stride)];
-    int t10 = T[c + (20 * stride)];
-    int t11 = T[c + (22 * stride)];
-    int t12 = T[c + (24 * stride)];
-    int t13 = T[c + (26 * stride)];
-    int t14 = T[c + (28 * stride)];
-    int t15 = T[c + (30 * stride)];
-    int t16 = T[c + (32 * stride)];
-    int t17 = T[c + (34 * stride)];
-    int t18 = T[c + (36 * stride)];
-    int t19 = T[c + (38 * stride)];
-    int t20 = T[c + (40 * stride)];
-    int t21 = T[c + (42 * stride)];
-    int t22 = T[c + (44 * stride)];
-    int t23 = T[c + (46 * stride)];
-    int t24 = T[c + (48 * stride)];
-    int t25 = T[c + (50 * stride)];
-    int t26 = T[c + (52 * stride)];
-    int t27 = T[c + (54 * stride)];
-    int t28 = T[c + (56 * stride)];
-    int t29 = T[c + (58 * stride)];
-    int t30 = T[c + (60 * stride)];
-    int t31 = T[c + (62 * stride)];
+    int t0  = T_(c + ( 0 * stride));
+    int t1  = T_(c + ( 2 * stride));
+    int t2  = T_(c + ( 4 * stride));
+    int t3  = T_(c + ( 6 * stride));
+    int t4  = T_(c + ( 8 * stride));
+    int t5  = T_(c + (10 * stride));
+    int t6  = T_(c + (12 * stride));
+    int t7  = T_(c + (14 * stride));
+    int t8  = T_(c + (16 * stride));
+    int t9  = T_(c + (18 * stride));
+    int t10 = T_(c + (20 * stride));
+    int t11 = T_(c + (22 * stride));
+    int t12 = T_(c + (24 * stride));
+    int t13 = T_(c + (26 * stride));
+    int t14 = T_(c + (28 * stride));
+    int t15 = T_(c + (30 * stride));
+    int t16 = T_(c + (32 * stride));
+    int t17 = T_(c + (34 * stride));
+    int t18 = T_(c + (36 * stride));
+    int t19 = T_(c + (38 * stride));
+    int t20 = T_(c + (40 * stride));
+    int t21 = T_(c + (42 * stride));
+    int t22 = T_(c + (44 * stride));
+    int t23 = T_(c + (46 * stride));
+    int t24 = T_(c + (48 * stride));
+    int t25 = T_(c + (50 * stride));
+    int t26 = T_(c + (52 * stride));
+    int t27 = T_(c + (54 * stride));
+    int t28 = T_(c + (56 * stride));
+    int t29 = T_(c + (58 * stride));
+    int t30 = T_(c + (60 * stride));
+    int t31 = T_(c + (62 * stride));
 
-    T[c + ( 0 * stride)] = CLIP(t0  + t63a);
-    T[c + ( 1 * stride)] = CLIP(t1  + t62);
-    T[c + ( 2 * stride)] = CLIP(t2  + t61a);
-    T[c + ( 3 * stride)] = CLIP(t3  + t60);
-    T[c + ( 4 * stride)] = CLIP(t4  + t59a);
-    T[c + ( 5 * stride)] = CLIP(t5  + t58);
-    T[c + ( 6 * stride)] = CLIP(t6  + t57a);
-    T[c + ( 7 * stride)] = CLIP(t7  + t56);
-    T[c + ( 8 * stride)] = CLIP(t8  + t55a);
-    T[c + ( 9 * stride)] = CLIP(t9  + t54);
-    T[c + (10 * stride)] = CLIP(t10 + t53a);
-    T[c + (11 * stride)] = CLIP(t11 + t52);
-    T[c + (12 * stride)] = CLIP(t12 + t51a);
-    T[c + (13 * stride)] = CLIP(t13 + t50);
-    T[c + (14 * stride)] = CLIP(t14 + t49a);
-    T[c + (15 * stride)] = CLIP(t15 + t48);
-    T[c + (16 * stride)] = CLIP(t16 + t47);
-    T[c + (17 * stride)] = CLIP(t17 + t46a);
-    T[c + (18 * stride)] = CLIP(t18 + t45);
-    T[c + (19 * stride)] = CLIP(t19 + t44a);
-    T[c + (20 * stride)] = CLIP(t20 + t43);
-    T[c + (21 * stride)] = CLIP(t21 + t42a);
-    T[c + (22 * stride)] = CLIP(t22 + t41);
-    T[c + (23 * stride)] = CLIP(t23 + t40a);
-    T[c + (24 * stride)] = CLIP(t24 + t39);
-    T[c + (25 * stride)] = CLIP(t25 + t38a);
-    T[c + (26 * stride)] = CLIP(t26 + t37);
-    T[c + (27 * stride)] = CLIP(t27 + t36a);
-    T[c + (28 * stride)] = CLIP(t28 + t35);
-    T[c + (29 * stride)] = CLIP(t29 + t34a);
-    T[c + (30 * stride)] = CLIP(t30 + t33);
-    T[c + (31 * stride)] = CLIP(t31 + t32a);
-    T[c + (32 * stride)] = CLIP(t31 - t32a);
-    T[c + (33 * stride)] = CLIP(t30 - t33);
-    T[c + (34 * stride)] = CLIP(t29 - t34a);
-    T[c + (35 * stride)] = CLIP(t28 - t35);
-    T[c + (36 * stride)] = CLIP(t27 - t36a);
-    T[c + (37 * stride)] = CLIP(t26 - t37);
-    T[c + (38 * stride)] = CLIP(t25 - t38a);
-    T[c + (39 * stride)] = CLIP(t24 - t39);
-    T[c + (40 * stride)] = CLIP(t23 - t40a);
-    T[c + (41 * stride)] = CLIP(t22 - t41);
-    T[c + (42 * stride)] = CLIP(t21 - t42a);
-    T[c + (43 * stride)] = CLIP(t20 - t43);
-    T[c + (44 * stride)] = CLIP(t19 - t44a);
-    T[c + (45 * stride)] = CLIP(t18 - t45);
-    T[c + (46 * stride)] = CLIP(t17 - t46a);
-    T[c + (47 * stride)] = CLIP(t16 - t47);
-    T[c + (48 * stride)] = CLIP(t15 - t48);
-    T[c + (49 * stride)] = CLIP(t14 - t49a);
-    T[c + (50 * stride)] = CLIP(t13 - t50);
-    T[c + (51 * stride)] = CLIP(t12 - t51a);
-    T[c + (52 * stride)] = CLIP(t11 - t52);
-    T[c + (53 * stride)] = CLIP(t10 - t53a);
-    T[c + (54 * stride)] = CLIP(t9  - t54);
-    T[c + (55 * stride)] = CLIP(t8  - t55a);
-    T[c + (56 * stride)] = CLIP(t7  - t56);
-    T[c + (57 * stride)] = CLIP(t6  - t57a);
-    T[c + (58 * stride)] = CLIP(t5  - t58);
-    T[c + (59 * stride)] = CLIP(t4  - t59a);
-    T[c + (60 * stride)] = CLIP(t3  - t60);
-    T[c + (61 * stride)] = CLIP(t2  - t61a);
-    T[c + (62 * stride)] = CLIP(t1  - t62);
-    T[c + (63 * stride)] = CLIP(t0  - t63a);
+    T_(c + ( 0 * stride)) = CLIP(t0  + t63a);
+    T_(c + ( 1 * stride)) = CLIP(t1  + t62);
+    T_(c + ( 2 * stride)) = CLIP(t2  + t61a);
+    T_(c + ( 3 * stride)) = CLIP(t3  + t60);
+    T_(c + ( 4 * stride)) = CLIP(t4  + t59a);
+    T_(c + ( 5 * stride)) = CLIP(t5  + t58);
+    T_(c + ( 6 * stride)) = CLIP(t6  + t57a);
+    T_(c + ( 7 * stride)) = CLIP(t7  + t56);
+    T_(c + ( 8 * stride)) = CLIP(t8  + t55a);
+    T_(c + ( 9 * stride)) = CLIP(t9  + t54);
+    T_(c + (10 * stride)) = CLIP(t10 + t53a);
+    T_(c + (11 * stride)) = CLIP(t11 + t52);
+    T_(c + (12 * stride)) = CLIP(t12 + t51a);
+    T_(c + (13 * stride)) = CLIP(t13 + t50);
+    T_(c + (14 * stride)) = CLIP(t14 + t49a);
+    T_(c + (15 * stride)) = CLIP(t15 + t48);
+    T_(c + (16 * stride)) = CLIP(t16 + t47);
+    T_(c + (17 * stride)) = CLIP(t17 + t46a);
+    T_(c + (18 * stride)) = CLIP(t18 + t45);
+    T_(c + (19 * stride)) = CLIP(t19 + t44a);
+    T_(c + (20 * stride)) = CLIP(t20 + t43);
+    T_(c + (21 * stride)) = CLIP(t21 + t42a);
+    T_(c + (22 * stride)) = CLIP(t22 + t41);
+    T_(c + (23 * stride)) = CLIP(t23 + t40a);
+    T_(c + (24 * stride)) = CLIP(t24 + t39);
+    T_(c + (25 * stride)) = CLIP(t25 + t38a);
+    T_(c + (26 * stride)) = CLIP(t26 + t37);
+    T_(c + (27 * stride)) = CLIP(t27 + t36a);
+    T_(c + (28 * stride)) = CLIP(t28 + t35);
+    T_(c + (29 * stride)) = CLIP(t29 + t34a);
+    T_(c + (30 * stride)) = CLIP(t30 + t33);
+    T_(c + (31 * stride)) = CLIP(t31 + t32a);
+    T_(c + (32 * stride)) = CLIP(t31 - t32a);
+    T_(c + (33 * stride)) = CLIP(t30 - t33);
+    T_(c + (34 * stride)) = CLIP(t29 - t34a);
+    T_(c + (35 * stride)) = CLIP(t28 - t35);
+    T_(c + (36 * stride)) = CLIP(t27 - t36a);
+    T_(c + (37 * stride)) = CLIP(t26 - t37);
+    T_(c + (38 * stride)) = CLIP(t25 - t38a);
+    T_(c + (39 * stride)) = CLIP(t24 - t39);
+    T_(c + (40 * stride)) = CLIP(t23 - t40a);
+    T_(c + (41 * stride)) = CLIP(t22 - t41);
+    T_(c + (42 * stride)) = CLIP(t21 - t42a);
+    T_(c + (43 * stride)) = CLIP(t20 - t43);
+    T_(c + (44 * stride)) = CLIP(t19 - t44a);
+    T_(c + (45 * stride)) = CLIP(t18 - t45);
+    T_(c + (46 * stride)) = CLIP(t17 - t46a);
+    T_(c + (47 * stride)) = CLIP(t16 - t47);
+    T_(c + (48 * stride)) = CLIP(t15 - t48);
+    T_(c + (49 * stride)) = CLIP(t14 - t49a);
+    T_(c + (50 * stride)) = CLIP(t13 - t50);
+    T_(c + (51 * stride)) = CLIP(t12 - t51a);
+    T_(c + (52 * stride)) = CLIP(t11 - t52);
+    T_(c + (53 * stride)) = CLIP(t10 - t53a);
+    T_(c + (54 * stride)) = CLIP(t9  - t54);
+    T_(c + (55 * stride)) = CLIP(t8  - t55a);
+    T_(c + (56 * stride)) = CLIP(t7  - t56);
+    T_(c + (57 * stride)) = CLIP(t6  - t57a);
+    T_(c + (58 * stride)) = CLIP(t5  - t58);
+    T_(c + (59 * stride)) = CLIP(t4  - t59a);
+    T_(c + (60 * stride)) = CLIP(t3  - t60);
+    T_(c + (61 * stride)) = CLIP(t2  - t61a);
+    T_(c + (62 * stride)) = CLIP(t1  - t62);
+    T_(c + (63 * stride)) = CLIP(t0  - t63a);
 }
 
 void
@@ -752,17 +752,17 @@ inv_adst4_1d_internal_c(int ip, int in_s,
                         int op, int out_s)
 {
 
-    int in0 = T[ip + (0 * in_s)], in1 = T[ip + (1 * in_s)];
-    int in2 = T[ip + (2 * in_s)], in3 = T[ip + (3 * in_s)];
+    int in0 = T_(ip + (0 * in_s)), in1 = T_(ip + (1 * in_s));
+    int in2 = T_(ip + (2 * in_s)), in3 = T_(ip + (3 * in_s));
 
-    T[op + (0 * out_s)] = (( 1321         * in0 + (3803 - 4096) * in2 +
+    T_(op + (0 * out_s)) = (( 1321         * in0 + (3803 - 4096) * in2 +
                        (2482 - 4096) * in3 + (3344 - 4096) * in1 + 2048) >> 12) +
                      in2 + in3 + in1;
-    T[op + (1 * out_s)] = (((2482 - 4096) * in0 -  1321         * in2 -
+    T_(op + (1 * out_s)) = (((2482 - 4096) * in0 -  1321         * in2 -
                        (3803 - 4096) * in3 + (3344 - 4096) * in1 + 2048) >> 12) +
                      in0 - in3 + in1;
-    T[op + (2 * out_s)] = (209 * (in0 - in2 + in3) + 128) >> 8;
-    T[op + (3 * out_s)] = (((3803 - 4096) * in0 + (2482 - 4096) * in2 -
+    T_(op + (2 * out_s)) = (209 * (in0 - in2 + in3) + 128) >> 8;
+    T_(op + (3 * out_s)) = (((3803 - 4096) * in0 + (2482 - 4096) * in2 -
                         1321         * in3 - (3344 - 4096) * in1 + 2048) >> 12) +
                      in0 + in2 - in1;
 }
@@ -773,10 +773,10 @@ inv_adst8_1d_internal_c(int ip, int in_s,
                         int op, int out_s)
 {
 
-    int in0 = T[ip + (0 * in_s)], in1 = T[ip + (1 * in_s)];
-    int in2 = T[ip + (2 * in_s)], in3 = T[ip + (3 * in_s)];
-    int in4 = T[ip + (4 * in_s)], in5 = T[ip + (5 * in_s)];
-    int in6 = T[ip + (6 * in_s)], in7 = T[ip + (7 * in_s)];
+    int in0 = T_(ip + (0 * in_s)), in1 = T_(ip + (1 * in_s));
+    int in2 = T_(ip + (2 * in_s)), in3 = T_(ip + (3 * in_s));
+    int in4 = T_(ip + (4 * in_s)), in5 = T_(ip + (5 * in_s));
+    int in6 = T_(ip + (6 * in_s)), in7 = T_(ip + (7 * in_s));
 
     int t0a = (((4076 - 4096) * in7 +   401         * in0 + 2048) >> 12) + in7;
     int t1a = ((  401         * in7 - (4076 - 4096) * in0 + 2048) >> 12) - in0;
@@ -801,19 +801,19 @@ inv_adst8_1d_internal_c(int ip, int in_s,
     t6a = (((3784 - 4096) * t7 -  1567         * t6 + 2048) >> 12) + t7;
     t7a = (( 1567         * t7 + (3784 - 4096) * t6 + 2048) >> 12) + t6;
 
-    T[op + (0 * out_s)] =  CLIP(t0  + t2 );
-    T[op + (7 * out_s)] = -CLIP(t1  + t3 );
+    T_(op + (0 * out_s)) =  CLIP(t0  + t2 );
+    T_(op + (7 * out_s)) = -CLIP(t1  + t3 );
     t2             =  CLIP(t0  - t2 );
     t3             =  CLIP(t1  - t3 );
-    T[op + (1 * out_s)] = -CLIP(t4a + t6a);
-    T[op + (6 * out_s)] =  CLIP(t5a + t7a);
+    T_(op + (1 * out_s)) = -CLIP(t4a + t6a);
+    T_(op + (6 * out_s)) =  CLIP(t5a + t7a);
     t6             =  CLIP(t4a - t6a);
     t7             =  CLIP(t5a - t7a);
 
-    T[op + (3 * out_s)] = -(((t2 + t3) * 181 + 128) >> 8);
-    T[op + (4 * out_s)] =   ((t2 - t3) * 181 + 128) >> 8;
-    T[op + (2 * out_s)] =   ((t6 + t7) * 181 + 128) >> 8;
-    T[op + (5 * out_s)] = -(((t6 - t7) * 181 + 128) >> 8);
+    T_(op + (3 * out_s)) = -(((t2 + t3) * 181 + 128) >> 8);
+    T_(op + (4 * out_s)) =   ((t2 - t3) * 181 + 128) >> 8;
+    T_(op + (2 * out_s)) =   ((t6 + t7) * 181 + 128) >> 8;
+    T_(op + (5 * out_s)) = -(((t6 - t7) * 181 + 128) >> 8);
 }
 
 void
@@ -822,14 +822,14 @@ inv_adst16_1d_internal_c(int ip, int in_s,
                          int op, int out_s)
 {
 
-    int in0  = T[ip + ( 0 * in_s)], in1  = T[ip + ( 1 * in_s)];
-    int in2  = T[ip + ( 2 * in_s)], in3  = T[ip + ( 3 * in_s)];
-    int in4  = T[ip + ( 4 * in_s)], in5  = T[ip + ( 5 * in_s)];
-    int in6  = T[ip + ( 6 * in_s)], in7  = T[ip + ( 7 * in_s)];
-    int in8  = T[ip + ( 8 * in_s)], in9  = T[ip + ( 9 * in_s)];
-    int in10 = T[ip + (10 * in_s)], in11 = T[ip + (11 * in_s)];
-    int in12 = T[ip + (12 * in_s)], in13 = T[ip + (13 * in_s)];
-    int in14 = T[ip + (14 * in_s)], in15 = T[ip + (15 * in_s)];
+    int in0  = T_(ip + ( 0 * in_s)), in1  = T_(ip + ( 1 * in_s));
+    int in2  = T_(ip + ( 2 * in_s)), in3  = T_(ip + ( 3 * in_s));
+    int in4  = T_(ip + ( 4 * in_s)), in5  = T_(ip + ( 5 * in_s));
+    int in6  = T_(ip + ( 6 * in_s)), in7  = T_(ip + ( 7 * in_s));
+    int in8  = T_(ip + ( 8 * in_s)), in9  = T_(ip + ( 9 * in_s));
+    int in10 = T_(ip + (10 * in_s)), in11 = T_(ip + (11 * in_s));
+    int in12 = T_(ip + (12 * in_s)), in13 = T_(ip + (13 * in_s));
+    int in14 = T_(ip + (14 * in_s)), in15 = T_(ip + (15 * in_s));
 
     int t0  = ((in15 * (4091 - 4096) + in0  *   201         + 2048) >> 12) + in15;
     int t1  = ((in15 *   201         - in0  * (4091 - 4096) + 2048) >> 12) - in0;
@@ -900,31 +900,31 @@ inv_adst16_1d_internal_c(int ip, int in_s,
     t14  = ((t15a * (3784 - 4096) - t14a *  1567         + 2048) >> 12) + t15a;
     t15  = ((t15a *  1567         + t14a * (3784 - 4096) + 2048) >> 12) + t14a;
 
-    T[op + ( 0 * out_s)] =  CLIP(t0  + t2  );
-    T[op + (15 * out_s)] = -CLIP(t1  + t3  );
+    T_(op + ( 0 * out_s)) =  CLIP(t0  + t2  );
+    T_(op + (15 * out_s)) = -CLIP(t1  + t3  );
     t2a             =  CLIP(t0  - t2  );
     t3a             =  CLIP(t1  - t3  );
-    T[op + ( 3 * out_s)] = -CLIP(t4a + t6a );
-    T[op + (12 * out_s)] =  CLIP(t5a + t7a );
+    T_(op + ( 3 * out_s)) = -CLIP(t4a + t6a );
+    T_(op + (12 * out_s)) =  CLIP(t5a + t7a );
     t6              =  CLIP(t4a - t6a );
     t7              =  CLIP(t5a - t7a );
-    T[op + ( 1 * out_s)] = -CLIP(t8a + t10a);
-    T[op + (14 * out_s)] =  CLIP(t9a + t11a);
+    T_(op + ( 1 * out_s)) = -CLIP(t8a + t10a);
+    T_(op + (14 * out_s)) =  CLIP(t9a + t11a);
     t10             =  CLIP(t8a - t10a);
     t11             =  CLIP(t9a - t11a);
-    T[op + ( 2 * out_s)] =  CLIP(t12 + t14 );
-    T[op + (13 * out_s)] = -CLIP(t13 + t15 );
+    T_(op + ( 2 * out_s)) =  CLIP(t12 + t14 );
+    T_(op + (13 * out_s)) = -CLIP(t13 + t15 );
     t14a            =  CLIP(t12 - t14 );
     t15a            =  CLIP(t13 - t15 );
 
-    T[op + ( 7 * out_s)] = -(((t2a  + t3a)  * 181 + 128) >> 8);
-    T[op + ( 8 * out_s)] =   ((t2a  - t3a)  * 181 + 128) >> 8;
-    T[op + ( 4 * out_s)] =   ((t6   + t7)   * 181 + 128) >> 8;
-    T[op + (11 * out_s)] = -(((t6   - t7)   * 181 + 128) >> 8);
-    T[op + ( 6 * out_s)] =   ((t10  + t11)  * 181 + 128) >> 8;
-    T[op + ( 9 * out_s)] = -(((t10  - t11)  * 181 + 128) >> 8);
-    T[op + ( 5 * out_s)] = -(((t14a + t15a) * 181 + 128) >> 8);
-    T[op + (10 * out_s)] =   ((t14a - t15a) * 181 + 128) >> 8;
+    T_(op + ( 7 * out_s)) = -(((t2a  + t3a)  * 181 + 128) >> 8);
+    T_(op + ( 8 * out_s)) =   ((t2a  - t3a)  * 181 + 128) >> 8;
+    T_(op + ( 4 * out_s)) =   ((t6   + t7)   * 181 + 128) >> 8;
+    T_(op + (11 * out_s)) = -(((t6   - t7)   * 181 + 128) >> 8);
+    T_(op + ( 6 * out_s)) =   ((t10  + t11)  * 181 + 128) >> 8;
+    T_(op + ( 9 * out_s)) = -(((t10  - t11)  * 181 + 128) >> 8);
+    T_(op + ( 5 * out_s)) = -(((t14a + t15a) * 181 + 128) >> 8);
+    T_(op + (10 * out_s)) =   ((t14a - t15a) * 181 + 128) >> 8;
 }
 
 
@@ -934,8 +934,8 @@ void inv_identity4_1d_c(int c, int stride,
 {
 
     for (int i = 0; i < 4; i++) {
-        int ip = T[c + (stride * i)];
-        T[c + (stride * i)] = ip + ((ip * 1697 + 2048) >> 12);
+        int ip = T_(c + (stride * i));
+        T_(c + (stride * i)) = ip + ((ip * 1697 + 2048) >> 12);
     }
 }
 
@@ -944,7 +944,7 @@ void inv_identity8_1d_c(int c, int stride,
 {
 
     for (int i = 0; i < 8; i++)
-        T[c + (stride * i)] *= 2;
+        T_(c + (stride * i)) *= 2;
 }
 
 void inv_identity16_1d_c(int c, int stride,
@@ -952,8 +952,8 @@ void inv_identity16_1d_c(int c, int stride,
 {
 
     for (int i = 0; i < 16; i++) {
-        int ip = T[c + (stride * i)];
-        T[c + (stride * i)] = 2 * ip + ((ip * 1697 + 1024) >> 11);
+        int ip = T_(c + (stride * i));
+        T_(c + (stride * i)) = 2 * ip + ((ip * 1697 + 1024) >> 11);
     }
 }
 
@@ -962,14 +962,14 @@ void inv_identity32_1d_c(int c, int stride,
 {
 
     for (int i = 0; i < 32; i++)
-        T[c + (stride * i)] *= 4;
+        T_(c + (stride * i)) *= 4;
 }
 
 
 void dav1d_inv_wht4_1d_c(int c, int stride) {
 
-    int in0 = T[c + (0 * stride)], in1 = T[c + (1 * stride)];
-    int in2 = T[c + (2 * stride)], in3 = T[c + (3 * stride)];
+    int in0 = T_(c + (0 * stride)), in1 = T_(c + (1 * stride));
+    int in2 = T_(c + (2 * stride)), in3 = T_(c + (3 * stride));
 
     int t0 = in0 + in1;
     int t2 = in2 - in3;
@@ -977,10 +977,10 @@ void dav1d_inv_wht4_1d_c(int c, int stride) {
     int t3 = t4 - in3;
     int t1 = t4 - in1;
 
-    T[c + (0 * stride)] = t0 - t3;
-    T[c + (1 * stride)] = t3;
-    T[c + (2 * stride)] = t1;
-    T[c + (3 * stride)] = t2 + t1;
+    T_(c + (0 * stride)) = t0 - t3;
+    T_(c + (1 * stride)) = t3;
+    T_(c + (2 * stride)) = t1;
+    T_(c + (3 * stride)) = t2 + t1;
 }
 
 

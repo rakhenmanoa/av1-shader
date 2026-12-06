@@ -1,3 +1,6 @@
+#ifndef BAR
+#define BAR() barrier()
+#endif
 #ifndef PIX_WR
 #define PIX_WR(i, v) pix[i] = uint16_t(uint(v))
 #endif
@@ -52,7 +55,7 @@ layout(push_constant) uniform PC {
 #ifndef TSIZE
 #define TSIZE 4160   /* 64 lignes de 65 (itx) */
 #endif
-shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#include "tmem.glsl"
 #endif
 
 int g_ro, g_rs, g_cw, g_ch, g_sx, g_sy;
@@ -111,16 +114,16 @@ void main()
             int fx = 64 + ((tmx + 512) >> 10);
             int m = 0;
             for (int t = 0; t < 8; t++) m += WARP[fx * 8 + t] * S(x + t - 3, r - 3);
-            T[i] = (m + ((1 << (7 - ib)) >> 1)) >> (7 - ib);
+            T_(i) = (m + ((1 << (7 - ib)) >> 1)) >> (7 - ib);
         }
-        barrier();
+        BAR();
         {
             int i = int(gl_LocalInvocationID.x);
             int x = i & 7, y = i >> 3;
             int tmy = my + y * de + x * ga;
             int fy = 64 + ((tmy + 512) >> 10);
             int s = 0;
-            for (int k = 0; k < 8; k++) s += WARP[fy * 8 + k] * T[(y + k) * 8 + x];
+            for (int k = 0; k < 8; k++) s += WARP[fy * 8 + k] * T_((y + k) * 8 + x);
             { const int nv_ = clip_px((s + ((1 << (7 + ib)) >> 1)) >> (7 + ib)); TRCW(dst + y * st + x, nv_, 3u); PIX_WR(dst + y * st + x, nv_); }
         }
         return;
@@ -136,16 +139,16 @@ void main()
             int rc = min(rows, h - yc);
             for (int i = int(gl_LocalInvocationID.x); i < (rc + 7) * w; i += 64) {
                 int x = i % w, r = i / w;
-                T[i] = hfilt(x, yc + r - 3, hb, 6 - ib);
+                T_(i) = hfilt(x, yc + r - 3, hb, 6 - ib);
             }
-            barrier();
+            BAR();
             for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
                 int x = i % w, y = i / w;
                 int s = 0;
-                for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T[(y + j) * w + x];
+                for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T_((y + j) * w + x);
                 { const int nv_ = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib)); TRCW(dst + (yc + y) * st + x, nv_, 3u); PIX_WR(dst + (yc + y) * st + x, nv_); }
             }
-            barrier();
+            BAR();
         }
         return;
     }

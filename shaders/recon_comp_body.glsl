@@ -1,3 +1,6 @@
+#ifndef BAR
+#define BAR() barrier()
+#endif
 #ifndef PIX_WR
 #define PIX_WR(i, v) pix[i] = uint16_t(uint(v))
 #endif
@@ -51,7 +54,7 @@ layout(push_constant) uniform PC {
 #ifndef TSIZE
 #define TSIZE 4160   /* 64 lignes de 65 (itx) */
 #endif
-shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#include "tmem.glsl"
 #endif
 
 // source en cours : référence (début, largeur, hauteur du plan) et position
@@ -131,20 +134,20 @@ void prep_rows(int o, int k, int yc, int rc, int w, int out_off, int tmp_off, in
         int vb = filter_base(F2D_V[f2d], my, g_bh > 4 ? 0 : 1);
         for (int i = int(gl_LocalInvocationID.x); i < (rc + 7) * w; i += 64) {
             int x = i % w, r = i / w;
-            T[tmp_off + i] = hfilt(x, yc + r - 3, hb, 6 - ib);
+            T_(tmp_off + i) = hfilt(x, yc + r - 3, hb, 6 - ib);
         }
-        barrier();
+        BAR();
         for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
             int x = i % w, y = i / w;
             int s = 0;
-            for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T[tmp_off + (y + j) * w + x];
-            T[out_off + i] = rnd_sh(s, 6) - bias;
+            for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T_(tmp_off + (y + j) * w + x);
+            T_(out_off + i) = rnd_sh(s, 6) - bias;
         }
     } else {
         for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64)
-            T[out_off + i] = prep_px(o, k, i % w, yc + i / w, ib, bias);
+            T_(out_off + i) = prep_px(o, k, i % w, yc + i / w, ib, bias);
     }
-    barrier();
+    BAR();
 }
 
 void main()
@@ -176,7 +179,7 @@ void main()
         prep_rows(o, 1, yc, rc, w, B, TMP, ib, bias);
         for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
             int x = i % w, y = i / w;
-            int a = T[A + i], b = T[B + i];
+            int a = T_(A + i), b = T_(B + i);
             int v;
             if (mode == 0) {
                 v = (a + b + (1 << ib) + bias * 2) >> (ib + 1);
@@ -206,7 +209,7 @@ void main()
                 for (int dy = 0; dy < ys; dy++)
                     for (int dx = 0; dx < xs; dx++) {
                         int li = (cyl * ys + dy) * w + cx * xs + dx;
-                        int diff = T[A + li] - T[B + li];
+                        int diff = T_(A + li) - T_(B + li);
                         sum += min(38 + ((abs(diff) + mask_rnd) >> mask_sh), 64);
                     }
                 int m;
@@ -216,6 +219,6 @@ void main()
                 maskbuf[mout + (cy0 + cyl) * mw + cx] = m;
             }
         }
-        barrier();
+        BAR();
     }
 }

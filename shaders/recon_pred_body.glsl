@@ -1,3 +1,6 @@
+#ifndef BAR
+#define BAR() barrier()
+#endif
 #ifndef PIX_WR
 #define PIX_WR(i, v) pix[i] = uint16_t(uint(v))
 #endif
@@ -58,7 +61,7 @@ bool g_pr;
 int g_pw;
 void ipred_put(int x, int y, int v)
 {
-    if (g_pr) T[PR_BASE + y * g_pw + x] = v;
+    if (g_pr) T_(PR_BASE + y * g_pw + x) = v;
     else {
 #ifdef FZ_TRACE
         trc_w(g_dst + y * g_stride + x, v, 1u);
@@ -68,7 +71,7 @@ void ipred_put(int x, int y, int v)
 }
 int ipred_get(int x, int y)
 {
-    return g_pr ? T[PR_BASE + y * g_pw + x] : int(uint(pix[g_dst + y * g_stride + x]));
+    return g_pr ? T_(PR_BASE + y * g_pw + x) : int(uint(pix[g_dst + y * g_stride + x]));
 }
 #define IPRED_PUT(x, y, v)  ipred_put(x, y, v)
 #define IPRED_GET(x, y)     ipred_get(x, y)
@@ -108,7 +111,7 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
 #elif EDGE_FENCE == 2
     memoryBarrier();
 #elif EDGE_FENCE == 3
-    memoryBarrierBuffer(); barrier();
+    memoryBarrierBuffer(); BAR();
 #endif
 #endif
     int hmid = (ipred_bdmax + 1) >> 1;
@@ -118,15 +121,15 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
         if (hl) {
             int px_have = min(sz, (h4 - y4) << 2);
             for (int i = IP_R0; i < px_have; i += IP_RS)
-                E[TL - 1 - i] = PIX_RD(dst + stride * i - 1);
+                E_(TL - 1 - i) = PIX_RD(dst + stride * i - 1);
             IP_SYNC();
             if (px_have < sz) {
-                int v = E[TL - px_have];
-                for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL - 1 - i] = v;
+                int v = E_(TL - px_have);
+                for (int i = px_have + IP_R0; i < sz; i += IP_RS) E_(TL - 1 - i) = v;
             }
         } else {
             int v = ht ? PIX_RD(dtop) : hmid + 1;
-            for (int i = IP_R0; i < sz; i += IP_RS) E[TL - 1 - i] = v;
+            for (int i = IP_R0; i < sz; i += IP_RS) E_(TL - 1 - i) = v;
         }
         IP_SYNC();
         if (need_bl) {
@@ -134,15 +137,15 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
             if (hbl) {
                 int px_have = min(sz, (h4 - y4 - th) << 2);
                 for (int i = IP_R0; i < px_have; i += IP_RS)
-                    E[TL - sz - 1 - i] = PIX_RD(dst + (sz + i) * stride - 1);
+                    E_(TL - sz - 1 - i) = PIX_RD(dst + (sz + i) * stride - 1);
                 IP_SYNC();
                 if (px_have < sz) {
-                    int v = E[TL - sz - px_have];
-                    for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL - sz - 1 - i] = v;
+                    int v = E_(TL - sz - px_have);
+                    for (int i = px_have + IP_R0; i < sz; i += IP_RS) E_(TL - sz - 1 - i) = v;
                 }
             } else {
-                int v = E[TL - sz];
-                for (int i = IP_R0; i < sz; i += IP_RS) E[TL - sz - 1 - i] = v;
+                int v = E_(TL - sz);
+                for (int i = IP_R0; i < sz; i += IP_RS) E_(TL - sz - 1 - i) = v;
             }
             IP_SYNC();
         }
@@ -156,38 +159,38 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
             const bool trb = (dst == fpc.poff0 + TRACE_Y * fpc.pst0 + TRACE_X);
             for (int i = IP_R0; i < px_have; i += IP_RS) {
                 const int v = PIX_RD(dtop + i);
-                E[TL + 1 + i] = v;
-                if (trb && i < 64) dbg[300 + i] = uint(v & 0xff) | (uint(E[TL + 1 + i] & 0xff) << 8);
+                E_(TL + 1 + i) = v;
+                if (trb && i < 64) dbg[300 + i] = uint(v & 0xff) | (uint(E_(TL + 1 + i) & 0xff) << 8);
             }
             IP_SYNC();
             if (trb) for (int i = IP_R0; i < px_have && i < 64; i += IP_RS)
-                atomicOr(dbg[300 + i], (uint(E[TL + 1 + i] & 0xff) << 16) | ((uint(pix[dtop + i]) & 0xffu) << 24));
+                atomicOr(dbg[300 + i], (uint(E_(TL + 1 + i) & 0xff) << 16) | ((uint(pix[dtop + i]) & 0xffu) << 24));
 #else
-            for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + i] = PIX_RD(dtop + i);
+            for (int i = IP_R0; i < px_have; i += IP_RS) E_(TL + 1 + i) = PIX_RD(dtop + i);
             IP_SYNC();
 #endif
             if (px_have < sz) {
-                int v = E[TL + px_have];
-                for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL + 1 + i] = v;
+                int v = E_(TL + px_have);
+                for (int i = px_have + IP_R0; i < sz; i += IP_RS) E_(TL + 1 + i) = v;
             }
         } else {
             int v = hl ? PIX_RD(dst - 1) : hmid - 1;
-            for (int i = IP_R0; i < sz; i += IP_RS) E[TL + 1 + i] = v;
+            for (int i = IP_R0; i < sz; i += IP_RS) E_(TL + 1 + i) = v;
         }
         IP_SYNC();
         if (need_tr) {
             bool htr = (!ht || x4 + tw >= w4) ? false : tr;
             if (htr) {
                 int px_have = min(sz, (w4 - x4 - tw) << 2);
-                for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + sz + i] = PIX_RD(dtop + sz + i);
+                for (int i = IP_R0; i < px_have; i += IP_RS) E_(TL + 1 + sz + i) = PIX_RD(dtop + sz + i);
                 IP_SYNC();
                 if (px_have < sz) {
-                    int v = E[TL + sz + px_have];
-                    for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL + 1 + sz + i] = v;
+                    int v = E_(TL + sz + px_have);
+                    for (int i = px_have + IP_R0; i < sz; i += IP_RS) E_(TL + 1 + sz + i) = v;
                 }
             } else {
-                int v = E[TL + sz];
-                for (int i = IP_R0; i < sz; i += IP_RS) E[TL + 1 + sz + i] = v;
+                int v = E_(TL + sz);
+                for (int i = IP_R0; i < sz; i += IP_RS) E_(TL + 1 + sz + i) = v;
             }
             IP_SYNC();
         }
@@ -199,8 +202,8 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
             if (hl) c = ht ? PIX_RD(dtop - 1) : PIX_RD(dst - 1);
             else    c = ht ? PIX_RD(dtop) : hmid;
             if (m == IP_Z2 && tw + th >= 6 && fe)
-                c = ((E[TL - 1] + E[TL + 1]) * 5 + c * 6 + 8) >> 4;
-            E[TL] = c;
+                c = ((E_(TL - 1) + E_(TL + 1)) * 5 + c * 6 + 8) >> 4;
+            E_(TL) = c;
         }
         IP_SYNC();
     }
@@ -243,24 +246,24 @@ void main()
                 dbg[0] = uint(WG_X); dbg[1] = uint(mode); dbg[2] = uint(flags); dbg[3] = uint(g_dst);
                 uint st_ = 0u, sl_ = 0u, dt_ = 0u, dl_ = 0u;
                 for (int i = 0; i < 4; i++) {
-                    dbg[4 + i] = uint(E[TL + 1 + i]);  dbg[8 + i] = uint(E[TL - 1 - i]);
+                    dbg[4 + i] = uint(E_(TL + 1 + i));  dbg[8 + i] = uint(E_(TL - 1 - i));
                     dbg[12 + i] = uint(pix[g_dst - st + i]);  dbg[16 + i] = uint(pix[g_dst + st * i - 1]);
                 }
-                for (int i = 0; i < w; i++) { st_ += uint(E[TL + 1 + i]); dt_ += uint(pix[g_dst - st + i]); }
-                for (int i = 0; i < h; i++) { sl_ += uint(E[TL - 1 - i]); dl_ += uint(pix[g_dst + st * i - 1]); }
+                for (int i = 0; i < w; i++) { st_ += uint(E_(TL + 1 + i)); dt_ += uint(pix[g_dst - st + i]); }
+                for (int i = 0; i < h; i++) { sl_ += uint(E_(TL - 1 - i)); dl_ += uint(pix[g_dst + st * i - 1]); }
                 dbg[20] = st_; dbg[21] = sl_; dbg[22] = dt_; dbg[23] = dl_;
                 dbg[96] = 0x7ace7aceu;
-                trc_w(g_dst - st, E[TL + 1], 5u);
+                trc_w(g_dst - st, E_(TL + 1), 5u);
                 trc_w(g_dst - st, int(uint(pix[g_dst - st])), 6u);
             }
             // chaque invocation (0..63) compare E[TL+1+lane] à la source, deux fois, avec une attente entre les deux
             {
                 const uint ln = gl_LocalInvocationID.x;
                 const int exp_ = ln < uint(w) ? int(uint(pix[g_dst - st + int(ln)])) : 0;
-                const int e1 = E[TL + 1 + int(ln)];
+                const int e1 = E_(TL + 1 + int(ln));
                 uint acc = ln;
                 for (int k = 0; k < 40000; k++) acc = acc * 1664525u + 1013904223u + uint(k);
-                const int e2 = E[TL + 1 + int(ln)];
+                const int e2 = E_(TL + 1 + int(ln));
                 dbg[100u + ln] = (ln < uint(w) ? ((e1 != exp_ ? 1u : 0u) | (e2 != exp_ ? 2u : 0u)) : 0u) | (uint(e1 & 0xff) << 8) | (uint(e2 & 0xff) << 16) | ((acc & 1u) << 31);
             }
         }

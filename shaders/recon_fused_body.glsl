@@ -1,3 +1,6 @@
+#ifndef BAR
+#define BAR() barrier()
+#endif
 /*
  * av1gpu — un niveau de reconstruction en un seul dispatch.
  *
@@ -106,7 +109,7 @@ uint fz_wg, fz_gid;
 #ifndef TSIZE
 #define TSIZE 4096   /* 16 Ko exactement : au-delà, workgroupes superposés sur l'Adreno 730 */
 #endif
-shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx dans le shader fusionné)
+#include "tmem.glsl"
 #endif
 #define WG_X fz_wg
 #define GID_X fz_gid
@@ -186,10 +189,13 @@ shared int T[TSIZE];   // mémoire partagée du workgroup (partagée avec l'itx 
 void main_body()
 {
 #ifdef TFILL
-    for (int tf = int(gl_LocalInvocationID.x); tf < TSIZE; tf += 64) T[tf] = TFILL;
-    barrier();
+    for (int tf = int(gl_LocalInvocationID.x); tf < TSIZE; tf += 64) T_(tf) = TFILL;
+    BAR();
 #endif
     uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+#ifdef GLOBAL_T
+    g_tb = (wg & 1023u) * 4160u;
+#endif
     if (wg < fpc.pred_wg) {
         pc_pred = PredPC(fpc.bitdepth_max, fpc.pred_base, fpc.pred_count, 0,
                          fpc.poff0, fpc.poff1, fpc.poff2, fpc.pst0, fpc.pst1, fpc.pst2);
@@ -197,19 +203,19 @@ void main_body()
 #ifdef FZ_CLOCK
         const int po = int(fpc.pred_base + wg) * 16;
         const uint bk = clk_bucket(opv[po + 4], opv[po + 5]);
-        barrier();
+        BAR();
         const uint c0 = clk_now();
 #endif
         pred_main();
         const int rpos = opv[int(fpc.pred_base + wg) * 16 + 15];
 #ifdef FZ_CLOCK
-        barrier();
+        BAR();
         const uint c1 = clk_now();
         if (gl_LocalInvocationID.x == 0u) { atomicAdd(dbg[bk * 4u], (c1 - c0) >> 4); atomicAdd(dbg[bk * 4u + 2u], 1u); }
 #endif
         if (rpos >= 0) {
             memoryBarrierBuffer();
-            barrier();
+            BAR();
             pc_itx = ItxPC(fpc.bitdepth_max, uint(rpos), fpc.poff0, fpc.poff1, fpc.poff2,
                            fpc.pst0, fpc.pst1, fpc.pst2, fpc.coef16, fpc.compact);
             fz_wg = 0u;
@@ -219,7 +225,7 @@ void main_body()
 #endif
             itx_main();
 #ifdef FZ_CLOCK
-            barrier();
+            BAR();
             const uint c3 = clk_now();
             if (gl_LocalInvocationID.x == 0u) { atomicAdd(dbg[bk * 4u + 1u], (c3 - c2) >> 4); atomicAdd(dbg[bk * 4u + 3u], 1u); }
 #endif
@@ -243,12 +249,12 @@ void main_body()
 #ifdef FZ_CLOCK
         const int ro = int(fpc.res_base + wg) * 16;
         const uint rb = clk_bucket(opv[ro + 4], opv[ro + 5]);
-        barrier();
+        BAR();
         const uint r0 = clk_now();
 #endif
         itx_main();
 #ifdef FZ_CLOCK
-        barrier();
+        BAR();
         const uint r1 = clk_now();
         if (gl_LocalInvocationID.x == 0u) { atomicAdd(dbg[20u + rb * 2u], (r1 - r0) >> 4); atomicAdd(dbg[21u + rb * 2u], 1u); }
 #endif
