@@ -131,24 +131,25 @@ void prep_rows(int o, int k, int yc, int rc, int w, int out_off, int tmp_off, in
 {
     int e = (o / 16) * 16 + k * 8;
     int mx = extv[e + 5], my = extv[e + 6], f2d = extv[e + 7];
+    const int lw = findLSB(w);   // w : puissance de 2
     if (f2d != 9 && mx != 0 && my != 0) {
         g_ro = extv[e]; g_cw = extv[e + 1]; g_ch = extv[e + 2]; g_sx = extv[e + 3]; g_sy = extv[e + 4];
         int hb = filter_base(F2D_H[f2d], mx, g_bw > 4 ? 0 : 1);
         int vb = filter_base(F2D_V[f2d], my, g_bh > 4 ? 0 : 1);
         for (int i = int(gl_LocalInvocationID.x); i < (rc + 7) * w; i += 64) {
-            int x = i % w, r = i / w;
+            int x = i & (w - 1), r = i >> lw;
             T_(tmp_off + i) = hfilt(x, yc + r - 3, hb, 6 - ib);
         }
         BAR();
         for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
-            int x = i % w, y = i / w;
+            int x = i & (w - 1), y = i >> lw;
             int s = 0;
             for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T_(tmp_off + (y + j) * w + x);
             T_(out_off + i) = rnd_sh(s, 6) - bias;
         }
     } else {
         for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64)
-            T_(out_off + i) = prep_px(o, k, i % w, yc + i / w, ib, bias);
+            T_(out_off + i) = prep_px(o, k, i & (w - 1), yc + (i >> lw), ib, bias);
     }
     BAR();
 }
@@ -172,6 +173,7 @@ void main()
 
     // bandes de lignes paires : A (source 0), B (source 1) et la passe
     // horizontale d'un filtre 2D tiennent dans T
+    const int lw = findLSB(w);
     int rows = min(h, max(2, (TSIZE / w - 7) / 3) & ~1);
     int mask_sh = bitdepth + ib - 4;
     int mask_rnd = 1 << (mask_sh - 5);
@@ -181,7 +183,7 @@ void main()
         prep_rows(o, 0, yc, rc, w, A, TMP, ib, bias);
         prep_rows(o, 1, yc, rc, w, B, TMP, ib, bias);
         for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
-            int x = i % w, y = i / w;
+            int x = i & (w - 1), y = i >> lw;
             int a = T_(A + i), b = T_(B + i);
             int v;
             if (mode == 0) {
@@ -205,9 +207,10 @@ void main()
             int sign = angle;
             int xs = flags == 0 ? 1 : 2, ys = flags == 2 ? 2 : 1;
             int mw = w / xs;
+            const int lmw = findLSB(mw);
             int cy0 = yc / ys, ncy = rc / ys;
             for (int i = int(gl_LocalInvocationID.x); i < mw * ncy; i += 64) {
-                int cx = i % mw, cyl = i / mw;
+                int cx = i & (mw - 1), cyl = i >> lmw;
                 int sum = 0;
                 for (int dy = 0; dy < ys; dy++)
                     for (int dx = 0; dx < xs; dx++) {

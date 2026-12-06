@@ -63,8 +63,10 @@ layout(push_constant) uniform PC {
 
 int g_ro, g_rs, g_cw, g_ch, g_sx, g_sy;
 
+bool g_fast;   // tout le bloc (taps compris) est dans l'image de référence : pas de bornage
 int S(int x, int y)
 {
+    if (g_fast) return int(uint(refpix[g_ro + (g_sy + y) * g_rs + g_sx + x]));
     return int(uint(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_rs + clamp(g_sx + x, 0, g_cw - 1)]));
 }
 
@@ -103,6 +105,9 @@ void main()
     int st = plane == 0 ? pc.pst0 : plane == 1 ? pc.pst1 : pc.pst2;
     int po = plane == 0 ? pc.poff0 : plane == 1 ? pc.poff1 : pc.poff2;
     int dst = po + y0 * st + x0;
+    // les largeurs sont des puissances de 2 : décalages et masques au lieu de divisions
+    const int lw = findLSB(w);
+    g_fast = f2d != 10 && g_sx >= 3 && g_sy >= 3 && g_sx + w + 4 <= g_cw && g_sy + h + 4 <= g_ch;
 
     int ib = pc.bitdepth_max == 4095 ? 2 : 4;
     if (f2d == 10) {
@@ -141,12 +146,12 @@ void main()
         for (int yc = 0; yc < h; yc += rows) {
             int rc = min(rows, h - yc);
             for (int i = int(gl_LocalInvocationID.x); i < (rc + 7) * w; i += 64) {
-                int x = i % w, r = i / w;
+                int x = i & (w - 1), r = i >> lw;
                 T_(i) = hfilt(x, yc + r - 3, hb, 6 - ib);
             }
             BAR();
             for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
-                int x = i % w, y = i / w;
+                int x = i & (w - 1), y = i >> lw;
                 int s = 0;
                 for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T_((y + j) * w + x);
                 { const int nv_ = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib)); TRCW(dst + (yc + y) * st + x, nv_, 3u); PIX_WR(dst + (yc + y) * st + x, nv_); }
@@ -157,7 +162,7 @@ void main()
     }
 
     for (int i = int(gl_LocalInvocationID.x); i < w * h; i += 64) {
-        int x = i % w, y = i / w;
+        int x = i & (w - 1), y = i >> lw;
         int v;
         if (f2d == 9) {
             // bilinéaire
