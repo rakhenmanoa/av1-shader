@@ -20,6 +20,8 @@
 #include "recon_out8_spv.h"
 #include "recon_fused_spv.h"
 #include "recon_inter_spv.h"
+#include "recon_fused_g_spv.h"
+#include "recon_inter_g_spv.h"
 #include "recon_fused_clk_spv.h"
 #include "recon_fused_trc_spv.h"
 #include "recon_lfm_spv.h"
@@ -28,15 +30,12 @@
 #define NSLOT 10
 
 /* tampons propres à une trame ; deux jeux pour avoir deux trames en vol sur le GPU */
-#ifdef AV1GPU_GLOBAL_T
-#define NB_F 10    /* 0..7 comme d'habitude, 8 (trace) inutilisé, 9 : brouillon T global */
-#define NB_FC 10
+/* tranches de brouillon T (mode global) : 1024 pour le fusionné + 1024 pour l'inter. Un workgroupe prend la
+ * tranche (identifiant & 1023) : sûr tant que moins de 1024 workgroupes d'un même dispatch tournent en même
+ * temps, ce que le matériel (démarrage dans l'ordre, une vingtaine de résidents) garantit ; un émulateur
+ * logiciel qui lance des blocs d'identifiants éloignés (lavapipe) peut, lui, entrer en collision. */
 #define GT_SLOTS 2048
 #define GT_ENTS 4160
-#else
-#define NB_F 8
-#define NB_FC 9
-#endif
 
 typedef struct FrameSet {
     VkBuf bops, bext, bpool, bpix, bac, bcoef, bref, bmask, blf, blev, bcdef, bpix2, blr, bpix3, bup, bout8;
@@ -65,9 +64,8 @@ struct Av1Recon {
     int discard;                /* personne ne lit les pixels : pas de relecture de l'image finale */   /* sortie 8 bits pour l'affichage ; garder aussi l'image complète */
     /* références gardées par le GPU : atlas de NSLOT trames (plans serrés) */
     VkBuf atlas;
-#ifdef AV1GPU_GLOBAL_T
     VkBuf scr;                /* brouillon T des workgroupes en mémoire globale (Adreno) */
-#endif
+    int gt;                   /* 1 : variante « T global » (Qualcomm, ou AV1GPU_GLOBAL_T=1) */
     int atlas_ok, a_w, a_h;
     size_t refsz;
     size_t tpoff[3], tpcw[3];         /* géométrie d'un emplacement de l'atlas */
@@ -110,6 +108,17 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         free(r);
         return NULL;
     }
+    /* Adreno (Qualcomm) : la mémoire partagée > 4 Ko de Turnip superpose des workgroupes ; le brouillon T
+     * va en mémoire globale. AV1GPU_GLOBAL_T=0|1 force le choix (mesures, autres GPU). */
+    {
+        const char *e = getenv("AV1GPU_GLOBAL_T");
+        r->gt = e ? atoi(e) != 0 : vk->props.vendorID == 0x5143;
+        if (r->gt && getenv("AV1GPU_TRACE")) r->gt = 0;   /* la trace n'existe qu'en mémoire partagée */
+    }
+    const uint32_t *fused_spv = r->gt ? recon_fused_g_spv : recon_fused_spv;
+    const size_t fused_bytes = r->gt ? sizeof(recon_fused_g_spv) : sizeof(recon_fused_spv);
+    const uint32_t *inter_spv = r->gt ? recon_inter_g_spv : recon_inter_spv;
+    const size_t inter_bytes = r->gt ? sizeof(recon_inter_g_spv) : sizeof(recon_inter_spv);
     if (vk_pipe_create(vk, &r->pred, recon_pred_spv, sizeof(recon_pred_spv), 4, 48) ||
         vk_pipe_create(vk, &r->resid, recon_resid_spv, sizeof(recon_resid_spv), 3, 48) ||
         vk_pipe_create(vk, &r->mc, recon_mc_spv, sizeof(recon_mc_spv), 4, 48) ||
@@ -124,19 +133,19 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->refcopy, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
         vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48) ||
         vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48) ||
-        vk_pipe_create(vk, &r->fused, recon_fused_spv, sizeof(recon_fused_spv), NB_F, 72) ||
-        vk_pipe_create(vk, &r->inter, recon_inter_spv, sizeof(recon_inter_spv), NB_F, 72) ||
+        vk_pipe_create(vk, &r->fused, fused_spv, fused_bytes, r->gt ? 10 : 8, 72) ||
+        vk_pipe_create(vk, &r->inter, inter_spv, inter_bytes, r->gt ? 10 : 8, 72) ||
         (getenv("AV1GPU_CLOCK") && vk->has_clock &&
-         (r->clk = 1, vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), NB_FC, 72))) ||
+         (r->clk = 1, vk_pipe_create(vk, &r->fusedclk, recon_fused_clk_spv, sizeof(recon_fused_clk_spv), 9, 72))) ||
         (getenv("AV1GPU_TRACE") &&
-         (r->trc = 1, vk_pipe_create(vk, &r->fusedtrc, recon_fused_trc_spv, sizeof(recon_fused_trc_spv), NB_FC, 72)))) {
+         (r->trc = 1, vk_pipe_create(vk, &r->fusedtrc, recon_fused_trc_spv, sizeof(recon_fused_trc_spv), 9, 72)))) {
         free(r);
         return NULL;
     }
-#ifdef AV1GPU_GLOBAL_T
-    if (vk_buf_create(vk, &r->scr, (VkDeviceSize)GT_SLOTS * GT_ENTS * 4)) { free(r); return NULL; }
-    r->scr.persist = 1; r->scr.no_up = 1; r->scr.no_down = 1;
-#endif
+    if (r->gt) {
+        if (vk_buf_create(vk, &r->scr, (VkDeviceSize)GT_SLOTS * GT_ENTS * 4)) { free(r); return NULL; }
+        r->scr.persist = 1; r->scr.no_up = 1; r->scr.no_down = 1;
+    }
     return r;
 }
 
@@ -232,9 +241,7 @@ void av1_recon_destroy(Av1Recon *r)
     vk_pipe_destroy(r->vk, &r->out8);
     vk_pipe_destroy(r->vk, &r->fused);
     vk_pipe_destroy(r->vk, &r->inter);
-#ifdef AV1GPU_GLOBAL_T
-    vk_buf_destroy(r->vk, &r->scr);
-#endif
+    if (r->gt) vk_buf_destroy(r->vk, &r->scr);
     if (r->clk) vk_pipe_destroy(r->vk, &r->fusedclk);
     if (r->trc) vk_pipe_destroy(r->vk, &r->fusedtrc);
     vk_buf_destroy(r->vk, &r->bpres);
@@ -415,7 +422,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             }
             fprintf(stderr, "\n  faux au relevé 1 : %d, au relevé 2 (après attente) : %d ; corrigés entre-temps : %d, nouveaux : %d\n", n1, n2, only1, only2);
             {
-                int bad_load = 0, bad_imm = 0, bad_sync = 0, bad_dir = 0;
+                int bad_load = 0, bad_imm = 0, bad_sync = 0;
                 fprintf(stderr, "  par lane (lu pix / E aussitôt / E après sync / pix direct) pour les lanes fausses :");
                 int shown = 0;
                 for (int i = 0; i < 64; i++) {
@@ -826,21 +833,13 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     VkBuf *bc[6] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
     vk_pipe_bind(vk, &r->comp, bc);
     if (r->fuse) {
-#ifdef AV1GPU_GLOBAL_T
-        VkBuf *bf[NB_F] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->scr, &r->scr };
-#else
-        VkBuf *bf[NB_F] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb };
-#endif
+        VkBuf *bf[10] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->scr, &r->scr };
         vk_pipe_bind(vk, &r->fused, bf);
         vk_pipe_bind(vk, &r->inter, bf);
         if ((r->clk || r->trc) && !vk_buf_reserve(vk, &r->F->bdbg, 2048)) {
             memset(r->F->bdbg.map, 0, 2048);
             r->F->clk_pending = 1;
-#ifdef AV1GPU_GLOBAL_T
-            VkBuf *bfc[NB_FC] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg, &r->scr };
-#else
-            VkBuf *bfc[NB_FC] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
-#endif
+            VkBuf *bfc[9] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
             vk_pipe_bind(vk, r->clk ? &r->fusedclk : &r->fusedtrc, bfc);
         }
     }

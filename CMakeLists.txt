@@ -16,7 +16,6 @@ set(SPV_HEADERS)
 # Diagnostic : -DAV1GPU_TSIZE=8192 gonfle la mémoire partagée du shader fusionné (un workgroup par unité)
 set(AV1GPU_TSIZE "" CACHE STRING "taille de T (entiers) imposée au shader fusionné")
 set(AV1GPU_EDGEFENCE "" CACHE STRING "diagnostic : barrière mémoire en début de build_edges (1 buffer, 2 totale, 3 buffer+barrier)")
-option(AV1GPU_GLOBAL_T "brouillon T des workgroupes en mémoire globale (contournement Adreno 730 : la mémoire partagée > 4 Ko se superpose)" OFF)
 option(AV1GPU_COHERENT "diagnostic : tampon de pixels déclaré coherent" OFF)
 set(AV1GPU_TFILL "" CACHE STRING "diagnostic : valeur dont T est rempli au début de chaque workgroup (fused, inter)")
 foreach(s ${SHADERS})
@@ -27,9 +26,6 @@ foreach(s ${SHADERS})
   endif()
   if(AV1GPU_COHERENT)
     list(APPEND tdef -DPIX_COHERENT=1)
-  endif()
-  if(AV1GPU_GLOBAL_T AND (s STREQUAL "recon_fused" OR s STREQUAL "recon_fused_clk" OR s STREQUAL "recon_fused_trc" OR s STREQUAL "recon_inter"))
-    list(APPEND tdef -DGLOBAL_T=1)
   endif()
   if(NOT AV1GPU_EDGEFENCE STREQUAL "")
     list(APPEND tdef -DEDGE_FENCE=${AV1GPU_EDGEFENCE})
@@ -75,6 +71,25 @@ foreach(v g s)
             -o ${out} ${CMAKE_SOURCE_DIR}/shaders/bench_msac.comp
     DEPENDS ${CMAKE_SOURCE_DIR}/shaders/bench_msac.comp ${CMAKE_SOURCE_DIR}/shaders/msac.glsl
     COMMENT "Compilation du shader bench_msac (${v})")
+  list(APPEND SPV_HEADERS ${out})
+endforeach()
+# Variantes « brouillon T en mémoire globale » (Adreno : mémoire partagée > 4 Ko défaillante)
+foreach(s recon_fused recon_inter)
+  set(out ${CMAKE_BINARY_DIR}/${s}_g_spv.h)
+  set(tdef -DGLOBAL_T=1)
+  if(AV1GPU_TSIZE)
+    list(APPEND tdef -DTSIZE=${AV1GPU_TSIZE})
+  endif()
+  add_custom_command(
+    OUTPUT ${out}
+    COMMAND ${GLSLANG} -V --target-env vulkan1.1 ${tdef} --vn ${s}_g_spv
+            -o ${out} ${CMAKE_SOURCE_DIR}/shaders/${s}.comp
+    DEPENDS ${CMAKE_SOURCE_DIR}/shaders/${s}.comp ${CMAKE_SOURCE_DIR}/shaders/tmem.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/itx_1d.glsl ${CMAKE_SOURCE_DIR}/shaders/ipred.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/recon_pred_body.glsl ${CMAKE_SOURCE_DIR}/shaders/recon_mc_body.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/recon_comp_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_body.glsl
+            ${CMAKE_SOURCE_DIR}/shaders/recon_fused_body.glsl ${CMAKE_SOURCE_DIR}/shaders/itx_split.glsl
+    COMMENT "Compilation du shader ${s}.comp (T global)")
   list(APPEND SPV_HEADERS ${out})
 endforeach()
 # variante : T en mémoire globale (un morceau par workgroupe)
@@ -146,9 +161,6 @@ if(DAV1D_LIB)
   add_library(av1gpu_recon STATIC src/av1_recon.c src/av1_pass1.c)
   target_include_directories(av1gpu_recon PUBLIC ${DAV1D_INCLUDES} ${DAV1D_SRC_DIR} ${DAV1D_BUILD_DIR})
   target_link_libraries(av1gpu_recon PUBLIC av1gpu)
-  if(AV1GPU_GLOBAL_T)
-    target_compile_definitions(av1gpu_recon PRIVATE AV1GPU_GLOBAL_T=1)
-  endif()
   add_executable(test_recon tests/test_recon.c)
   target_link_libraries(test_recon av1gpu_recon ${DAV1D_LIB} Threads::Threads m)
   # fenêtre d'affichage (option -w) si SDL2 est installé
