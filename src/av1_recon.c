@@ -395,6 +395,21 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             }
             fprintf(stderr, "\n  faux au relevé 1 : %d, au relevé 2 (après attente) : %d ; corrigés entre-temps : %d, nouveaux : %d\n", n1, n2, only1, only2);
             {
+                int bad_load = 0, bad_imm = 0, bad_sync = 0, bad_dir = 0;
+                fprintf(stderr, "  par lane (lu pix / E aussitôt / E après sync / pix direct) pour les lanes fausses :");
+                int shown = 0;
+                for (int i = 0; i < 64; i++) {
+                    const uint32_t v = d[300 + i];
+                    const uint32_t a = v & 0xff, b = (v >> 8) & 0xff, c = (v >> 16) & 0xff, e = v >> 24;
+                    if (v == 0) continue;
+                    if (e != a) bad_load++;
+                    if (b != a) bad_imm++;
+                    if (c != a) bad_sync++;
+                    if (e != a || b != a || c != a) { if (shown++ < 6) fprintf(stderr, " [%d: %u/%u/%u/%u]", i, a, b, c, e); }
+                }
+                fprintf(stderr, "\n  lectures pix != pix direct plus tard : %d ; E aussitôt != lu : %d ; E après sync != lu : %d\n", bad_load, bad_imm, bad_sync);
+            }
+            {
                 static const char *evn[] = { "?", "pred", "resid", "mc", "comp", "LECTURE bord E[TL+1]", "LECTURE directe pix" };
                 const uint32_t cnt = d[200];
                 fprintf(stderr, "  journal du pixel (x, y-1) : %u événements (ordre d'arrivée atomique)\n", cnt);
@@ -794,8 +809,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         VkBuf *bf[8] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb };
         vk_pipe_bind(vk, &r->fused, bf);
         vk_pipe_bind(vk, &r->inter, bf);
-        if ((r->clk || r->trc) && !vk_buf_reserve(vk, &r->F->bdbg, 1024)) {
-            memset(r->F->bdbg.map, 0, 1024);
+        if ((r->clk || r->trc) && !vk_buf_reserve(vk, &r->F->bdbg, 2048)) {
+            memset(r->F->bdbg.map, 0, 2048);
             r->F->clk_pending = 1;
             VkBuf *bfc[9] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
             vk_pipe_bind(vk, r->clk ? &r->fusedclk : &r->fusedtrc, bfc);

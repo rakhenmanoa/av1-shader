@@ -152,8 +152,20 @@ void build_edges(int m, int dst, int stride, int x4, int y4, int w4, int h4,
         int sz = tw << 2;
         if (ht) {
             int px_have = min(sz, (w4 - x4) << 2);
+#ifdef FZ_TRACE
+            const bool trb = (dst == fpc.poff0 + TRACE_Y * fpc.pst0 + TRACE_X);
+            for (int i = IP_R0; i < px_have; i += IP_RS) {
+                const int v = PIX_RD(dtop + i);
+                E[TL + 1 + i] = v;
+                if (trb && i < 64) dbg[300 + i] = uint(v & 0xff) | (uint(E[TL + 1 + i] & 0xff) << 8);
+            }
+            IP_SYNC();
+            if (trb) for (int i = IP_R0; i < px_have && i < 64; i += IP_RS)
+                atomicOr(dbg[300 + i], (uint(E[TL + 1 + i] & 0xff) << 16) | ((uint(pix[dtop + i]) & 0xffu) << 24));
+#else
             for (int i = IP_R0; i < px_have; i += IP_RS) E[TL + 1 + i] = PIX_RD(dtop + i);
             IP_SYNC();
+#endif
             if (px_have < sz) {
                 int v = E[TL + px_have];
                 for (int i = px_have + IP_R0; i < sz; i += IP_RS) E[TL + 1 + i] = v;
