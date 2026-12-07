@@ -1,3 +1,6 @@
+#ifndef MC_ABL
+#define MC_ABL 0   /* diagnostic (AV1GPU_MC_ABL) : bit 0 = écritures finales constantes, bit 1 = lectures de référence supprimées */
+#endif
 #ifndef TCONST
 #define TCONST   /* vide : globales initialisées (défaut) ; -DTCONST=const : tableaux const */
 #endif
@@ -66,10 +69,17 @@ int g_ro, g_rs, g_cw, g_ch, g_sx, g_sy;
 bool g_fast;   // tout le bloc (taps compris) est dans l'image de référence : pas de bornage
 int S(int x, int y)
 {
+#if (MC_ABL & 2) != 0
+    return (x * 7 + y * 13 + g_sx) & 255;
+#endif
     if (g_fast) return int(uint(refpix[g_ro + (g_sy + y) * g_rs + g_sx + x]));
     return int(uint(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_rs + clamp(g_sx + x, 0, g_cw - 1)]));
 }
 
+#if (MC_ABL & 1) != 0
+#undef PIX_WR
+#define PIX_WR(i, v) pix[i] = uint16_t(0u)
+#endif
 int clip_px(int v) { return clamp(v, 0, pc.bitdepth_max); }
 
 // type de filtre horizontal / vertical selon l'énumération FILTER_2D de dav1d
@@ -94,7 +104,7 @@ int hfilt(int x, int y, int fb, int sh)
 // rapide : 6 chargements de 32 bits au lieu de 11 de 16 bits
 void load11(int x, int y, out int p[11])
 {
-#ifdef REF32
+#if defined(REF32) && (MC_ABL & 2) == 0
     if (g_fast) {
         const int idx = g_ro + (g_sy + y) * g_rs + g_sx + x - 3;
         const int a = idx >> 1;

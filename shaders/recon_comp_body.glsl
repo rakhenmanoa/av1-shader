@@ -66,8 +66,18 @@ layout(push_constant) uniform PC {
 int g_ro, g_cw, g_ch, g_sx, g_sy;
 int g_bw, g_bh;     // taille du bloc (choix des filtres courts)
 
+#ifndef MC_ABL
+#define MC_ABL 0
+#endif
+#if (MC_ABL & 1) != 0
+#undef PIX_WR
+#define PIX_WR(i, v) pix[i] = uint16_t(0u)
+#endif
 int S(int x, int y)
 {
+#if (MC_ABL & 2) != 0
+    return (x * 7 + y * 13 + g_sx) & 255;
+#endif
     return int(uint(refpix[g_ro + clamp(g_sy + y, 0, g_ch - 1) * g_cw + clamp(g_sx + x, 0, g_cw - 1)]));
 }
 
