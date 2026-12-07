@@ -34,6 +34,7 @@ shared int sh_n;
 shared int sh_acc[4][96];
 shared int sh_sdir[4];
 shared uint sh_svar[4];
+shared uint sh_cost[4][8];
 
 int plane_off(int pl) { return pl == 0 ? pc.poff0 : pl == 1 ? pc.poff1 : pc.poff2; }
 int plane_st(int pl) { return pl == 0 ? pc.pst0 : pl == 1 ? pc.pst1 : pc.pst2; }
@@ -133,16 +134,39 @@ void main()
             atomicAdd(sh_acc[sub][79 + (y >> 1) + x], px);       // a3
         }
         barrier();
-        if (need_dir && lt == 0) {
-            int hv0[8], hv1[8], d0[15], d1[15], a0[11], a1[11], a2[11], a3[11];
-            for (int i = 0; i < 8; i++) { hv0[i] = sh_acc[sub][i]; hv1[i] = sh_acc[sub][8 + i]; }
-            for (int i = 0; i < 15; i++) { d0[i] = sh_acc[sub][16 + i]; d1[i] = sh_acc[sub][31 + i]; }
-            for (int i = 0; i < 11; i++) {
-                a0[i] = sh_acc[sub][46 + i]; a1[i] = sh_acc[sub][57 + i];
-                a2[i] = sh_acc[sub][68 + i]; a3[i] = sh_acc[sub][79 + i];
+        // coûts de direction (cdef_find_dir_c) : un coût par fil au lieu d'un seul fil pour les huit
+        if (need_dir && lt < 8) {
+            uint c = 0u;
+            if (lt == 2 || lt == 6) {
+                const int hb = lt == 2 ? 0 : 8;
+                for (int n = 0; n < 8; n++) { const int v = sh_acc[sub][hb + n]; c += uint(v * v); }
+                c *= 105u;
+            } else if (lt == 0 || lt == 4) {
+                const int db = lt == 0 ? 16 : 31;
+                for (int n = 0; n < 7; n++) {
+                    const int u = sh_acc[sub][db + n], w2 = sh_acc[sub][db + 14 - n];
+                    c += uint((u * u + w2 * w2) * (840 / (n + 1)));
+                }
+                const int m7 = sh_acc[sub][db + 7];
+                c += uint(m7 * m7 * 105);
+            } else {
+                const int ab = 46 + 11 * (lt >> 1);
+                for (int m = 0; m < 5; m++) { const int v = sh_acc[sub][ab + 3 + m]; c += uint(v * v); }
+                c *= 105u;
+                for (int m = 0; m < 3; m++) {
+                    const int u = sh_acc[sub][ab + m], w2 = sh_acc[sub][ab + 10 - m];
+                    c += uint((u * u + w2 * w2) * (840 / (2 * m + 2)));
+                }
             }
-            uvec2 r = dir_costs(hv0, hv1, d0, d1, a0, a1, a2, a3);
-            sh_sdir[sub] = int(r.x); sh_svar[sub] = r.y;
+            sh_cost[sub][lt] = c;
+        }
+        barrier();
+        if (need_dir && lt == 0) {
+            int best = 0;
+            uint bc = sh_cost[sub][0];
+            for (int n = 1; n < 8; n++)
+                if (sh_cost[sub][n] > bc) { bc = sh_cost[sub][n]; best = n; }
+            sh_sdir[sub] = best; sh_svar[sub] = (bc - sh_cost[sub][best ^ 4]) >> 10;
         }
         barrier();
         if (valid) {
@@ -157,9 +181,16 @@ void main()
                 const int w = pc.layout_ == 3 ? 8 : 4, h = pc.layout_ == 1 ? 4 : 8;
                 int dir = 0;
                 if (uv_pri != 0) dir = pc.layout_ == 2 ? uv_dir422(dir0) : dir0;
-                for (int pl = 1; pl <= 2; pl++)
-                    cdef_filt(lt, (bx * 4) >> ssh, (by * 4) >> ssv, w, h, uv_pri, uv_sec, dir, pc.damping - 1,
-                              edges, bm8, plane_off(pl), plane_st(pl));
+                if (2 * w * h <= 64) {
+                    // les deux plans de chroma dans le même passage (fils 0..wh-1 : U, wh..2wh-1 : V)
+                    const int pl = lt >= w * h ? 2 : 1;
+                    cdef_filt(pl == 2 ? lt - w * h : lt, (bx * 4) >> ssh, (by * 4) >> ssv, w, h, uv_pri, uv_sec, dir,
+                              pc.damping - 1, edges, bm8, plane_off(pl), plane_st(pl));
+                } else {
+                    for (int pl = 1; pl <= 2; pl++)
+                        cdef_filt(lt, (bx * 4) >> ssh, (by * 4) >> ssv, w, h, uv_pri, uv_sec, dir, pc.damping - 1,
+                                  edges, bm8, plane_off(pl), plane_st(pl));
+                }
             }
         }
         barrier();
