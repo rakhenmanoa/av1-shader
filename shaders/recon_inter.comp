@@ -36,6 +36,8 @@ layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
+layout(std430, set = 0, binding = 1) readonly buffer RefPix32 { uint refpix32[]; };   // même tampon, 2 pixels par chargement
+#define REF32 1
 layout(std430, set = 0, binding = 2) coherent buffer Pix { uint16_t pix[]; };   // prédiction puis résidu dans le même workgroup
 layout(std430, set = 0, binding = 3) readonly buffer Pool { int pool[]; };
 layout(std430, set = 0, binding = 4) buffer MaskBuf { int maskbuf[]; };

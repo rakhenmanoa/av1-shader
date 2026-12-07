@@ -30,6 +30,8 @@ layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Ops    { int opv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer RefPix { uint16_t refpix[]; };
+layout(std430, set = 0, binding = 1) readonly buffer RefPix32 { uint refpix32[]; };   // même tampon, 2 pixels par chargement
+#define REF32 1
 layout(std430, set = 0, binding = 2) PIX_Q buffer Pix { uint16_t pix[]; };
 #if defined(EDGE_FENCE) && (EDGE_FENCE == 4 || EDGE_FENCE == 6 || EDGE_FENCE == 7)
 layout(std430, set = 0, binding = 2) buffer Pix32 { uint pix32[]; };

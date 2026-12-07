@@ -90,6 +90,27 @@ int hfilt(int x, int y, int fb, int sh)
     return (s + ((1 << sh) >> 1)) >> sh;
 }
 
+// 11 pixels consécutifs d'une ligne de la référence (x-3 .. x+7) ; avec le chemin
+// rapide : 6 chargements de 32 bits au lieu de 11 de 16 bits
+void load11(int x, int y, out int p[11])
+{
+#ifdef REF32
+    if (g_fast) {
+        const int idx = g_ro + (g_sy + y) * g_rs + g_sx + x - 3;
+        const int a = idx >> 1;
+        uint wd[6];
+        for (int k = 0; k < 6; k++) wd[k] = refpix32[a + k];
+        if ((idx & 1) == 0) {
+            for (int k = 0; k < 11; k++) p[k] = int((wd[k >> 1] >> uint((k & 1) * 16)) & 0xffffu);
+        } else {
+            for (int k = 0; k < 11; k++) p[k] = int((wd[(k + 1) >> 1] >> uint(((k + 1) & 1) * 16)) & 0xffffu);
+        }
+        return;
+    }
+#endif
+    for (int k = 0; k < 11; k++) p[k] = S(x + k - 3, y);
+}
+
 // Fenêtre glissante : 4 sorties consécutives pour 11 chargements (au lieu de 32)
 // et les 8 coefficients lus une seule fois. Utilisée seulement quand cela réduit
 // le nombre d'itérations de chargement du workgroup (voir use4).
@@ -101,7 +122,7 @@ ivec4 hfilt4(int x, int y, int fb, int sh)
 {
     int f[8], p[11];
     for (int k = 0; k < 8; k++) f[k] = SUBPEL[fb + k];
-    for (int k = 0; k < 11; k++) p[k] = S(x + k - 3, y);
+    load11(x, y, p);
     ivec4 r;
     for (int o = 0; o < 4; o++) {
         int s = 0;
@@ -217,7 +238,7 @@ void main()
         for (int i = int(gl_LocalInvocationID.x); i < ((w * h) >> 2); i += 64) {
             int xq = (i & ((w >> 2) - 1)) << 2, y = i >> (lw - 2);
             int p[11];
-            for (int k = 0; k < 11; k++) p[k] = S(xq + k - 3, y);
+            load11(xq, y, p);
             for (int oo = 0; oo < 4; oo++) {
                 int s = 0;
                 for (int k = 0; k < 8; k++) s += f[k] * p[oo + k];
