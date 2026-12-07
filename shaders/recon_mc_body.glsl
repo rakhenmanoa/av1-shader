@@ -90,6 +90,27 @@ int hfilt(int x, int y, int fb, int sh)
     return (s + ((1 << sh) >> 1)) >> sh;
 }
 
+// Fenêtre glissante : 4 sorties consécutives pour 11 chargements (au lieu de 32)
+// et les 8 coefficients lus une seule fois. Utilisée seulement quand cela réduit
+// le nombre d'itérations de chargement du workgroup (voir use4).
+bool use4(int n)   // n : nombre de sorties à produire (multiple de 4)
+{
+    return (((n >> 2) + 63) >> 6) * 11 < ((n + 63) >> 6) * 8;
+}
+ivec4 hfilt4(int x, int y, int fb, int sh)
+{
+    int f[8], p[11];
+    for (int k = 0; k < 8; k++) f[k] = SUBPEL[fb + k];
+    for (int k = 0; k < 11; k++) p[k] = S(x + k - 3, y);
+    ivec4 r;
+    for (int o = 0; o < 4; o++) {
+        int s = 0;
+        for (int k = 0; k < 8; k++) s += f[k] * p[o + k];
+        r[o] = (s + ((1 << sh) >> 1)) >> sh;
+    }
+    return r;
+}
+
 void main()
 {
     int o = int(pc.base + WG_X) * 16;
@@ -143,20 +164,84 @@ void main()
         int hb = filter_base(F2D_H[f2d], mx, w > 4 ? 0 : 1);
         int vb = filter_base(F2D_V[f2d], my, h > 4 ? 0 : 1);
         int rows = min(h, TSIZE / w - 7);
+        if (rows >= 4) rows &= ~3;
+        int vf[8];
+        for (int k = 0; k < 8; k++) vf[k] = SUBPEL[vb + k];
         for (int yc = 0; yc < h; yc += rows) {
             int rc = min(rows, h - yc);
-            for (int i = int(gl_LocalInvocationID.x); i < (rc + 7) * w; i += 64) {
-                int x = i & (w - 1), r = i >> lw;
-                T_(i) = hfilt(x, yc + r - 3, hb, 6 - ib);
+            const int nh = (rc + 7) * w;
+            if (w >= 4 && use4(nh)) {
+                for (int i = int(gl_LocalInvocationID.x); i < (nh >> 2); i += 64) {
+                    int xq = (i & ((w >> 2) - 1)) << 2, r = i >> (lw - 2);
+                    ivec4 v = hfilt4(xq, yc + r - 3, hb, 6 - ib);
+                    for (int c = 0; c < 4; c++) T_(r * w + xq + c) = v[c];
+                }
+            } else {
+                for (int i = int(gl_LocalInvocationID.x); i < nh; i += 64) {
+                    int x = i & (w - 1), r = i >> lw;
+                    T_(i) = hfilt(x, yc + r - 3, hb, 6 - ib);
+                }
             }
             BAR();
-            for (int i = int(gl_LocalInvocationID.x); i < rc * w; i += 64) {
-                int x = i & (w - 1), y = i >> lw;
+            const int nv = rc * w;
+            if ((rc & 3) == 0 && use4(nv)) {
+                for (int i = int(gl_LocalInvocationID.x); i < (nv >> 2); i += 64) {
+                    int x = i & (w - 1), yq = (i >> lw) << 2;
+                    int p[11];
+                    for (int k = 0; k < 11; k++) p[k] = T_((yq + k) * w + x);
+                    for (int oo = 0; oo < 4; oo++) {
+                        int s = 0;
+                        for (int j = 0; j < 8; j++) s += vf[j] * p[oo + j];
+                        const int nv_ = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib));
+                        TRCW(dst + (yc + yq + oo) * st + x, nv_, 3u); PIX_WR(dst + (yc + yq + oo) * st + x, nv_);
+                    }
+                }
+            } else {
+                for (int i = int(gl_LocalInvocationID.x); i < nv; i += 64) {
+                    int x = i & (w - 1), y = i >> lw;
+                    int s = 0;
+                    for (int j = 0; j < 8; j++) s += vf[j] * T_((y + j) * w + x);
+                    { const int nv_ = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib)); TRCW(dst + (yc + y) * st + x, nv_, 3u); PIX_WR(dst + (yc + y) * st + x, nv_); }
+                }
+            }
+            BAR();
+        }
+        return;
+    }
+
+    if (f2d != 9 && mx != 0 && my == 0 && w >= 4 && use4(w * h)) {
+        // filtrage horizontal seul : 4 pixels consécutifs par invocation
+        const int hb = filter_base(F2D_H[f2d], mx, w > 4 ? 0 : 1);
+        int f[8];
+        for (int k = 0; k < 8; k++) f[k] = SUBPEL[hb + k];
+        for (int i = int(gl_LocalInvocationID.x); i < ((w * h) >> 2); i += 64) {
+            int xq = (i & ((w >> 2) - 1)) << 2, y = i >> (lw - 2);
+            int p[11];
+            for (int k = 0; k < 11; k++) p[k] = S(xq + k - 3, y);
+            for (int oo = 0; oo < 4; oo++) {
                 int s = 0;
-                for (int j = 0; j < 8; j++) s += SUBPEL[vb + j] * T_((y + j) * w + x);
-                { const int nv_ = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib)); TRCW(dst + (yc + y) * st + x, nv_, 3u); PIX_WR(dst + (yc + y) * st + x, nv_); }
+                for (int k = 0; k < 8; k++) s += f[k] * p[oo + k];
+                const int v = clip_px((s + irnd) >> 6);
+                TRCW(dst + y * st + xq + oo, v, 3u); PIX_WR(dst + y * st + xq + oo, v);
             }
-            BAR();
+        }
+        return;
+    }
+    if (f2d != 9 && mx == 0 && my != 0 && (h & 3) == 0 && use4(w * h)) {
+        // filtrage vertical seul : 4 lignes consécutives par invocation
+        const int vb = filter_base(F2D_V[f2d], my, h > 4 ? 0 : 1);
+        int f[8];
+        for (int k = 0; k < 8; k++) f[k] = SUBPEL[vb + k];
+        for (int i = int(gl_LocalInvocationID.x); i < ((w * h) >> 2); i += 64) {
+            int x = i & (w - 1), yq = (i >> lw) << 2;
+            int p[11];
+            for (int k = 0; k < 11; k++) p[k] = S(x, yq + k - 3);
+            for (int oo = 0; oo < 4; oo++) {
+                int s = 0;
+                for (int k = 0; k < 8; k++) s += f[k] * p[oo + k];
+                const int v = clip_px((s + 32) >> 6);
+                TRCW(dst + (yq + oo) * st + x, v, 3u); PIX_WR(dst + (yq + oo) * st + x, v);
+            }
         }
         return;
     }
