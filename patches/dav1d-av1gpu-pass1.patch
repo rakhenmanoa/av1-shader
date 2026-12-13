@@ -1,5 +1,5 @@
 diff --git a/src/decode.c b/src/decode.c
-index a5f044d..da73363 100644
+index a5f044dc..51813a96 100644
 --- a/src/decode.c
 +++ b/src/decode.c
 @@ -2652,7 +2652,7 @@ int dav1d_decode_tile_sbrow(Dav1dTaskContext *const t) {
@@ -47,7 +47,7 @@ index a5f044d..da73363 100644
  
              if (tile_col == f->frame_hdr->tiling.cols) {
                  tile_col = 0;
-@@ -3239,6 +3239,44 @@ error:
+@@ -3239,6 +3239,52 @@ error:
      return retval;
  }
  
@@ -57,6 +57,14 @@ index a5f044d..da73363 100644
 + * parcours exact (partitions, découpage des transformées, avancée dans les
 + * coefficients) et av1gpu note le travail à envoyer au GPU.
 + * Les pointeurs de 2e passe sont remis au début des tuiles ensuite. */
++/* av1gpu : la 1re passe n'écrit que les coefficients non nuls et suppose le
++ * tampon à zéro ; c'est le consommateur qui le remet à zéro après usage. Une
++ * trame en erreur n'arrive jamais au consommateur : on efface tout ici. */
++void dav1d_av1gpu_clear_coefs(Dav1dFrameContext *const f) {
++    if (f->frame_thread.cf)
++        memset(f->frame_thread.cf, 0, (size_t)f->frame_thread.cf_sz * 128 * 128 / 2);
++}
++
 +int dav1d_av1gpu_walk(Dav1dFrameContext *const f) {
 +    Dav1dTaskContext *const t = dav1d_av1gpu_taskctx(f);
 +    t->f = f;
@@ -92,7 +100,7 @@ index a5f044d..da73363 100644
  int dav1d_decode_frame_main(Dav1dFrameContext *const f) {
      const Dav1dContext *const c = f->c;
      int retval = DAV1D_ERR(EINVAL);
-@@ -3249,6 +3287,58 @@ int dav1d_decode_frame_main(Dav1dFrameContext *const f) {
+@@ -3249,6 +3295,61 @@ int dav1d_decode_frame_main(Dav1dFrameContext *const f) {
      t->f = f;
      t->frame_thread.pass = 0;
  
@@ -115,7 +123,10 @@ index a5f044d..da73363 100644
 +                                               0, f->bw >> 1, t->by >> 1, by_end);
 +                for (int tile_col = 0; tile_col < f->frame_hdr->tiling.cols; tile_col++) {
 +                    t->ts = &f->ts[tile_row * f->frame_hdr->tiling.cols + tile_col];
-+                    if (dav1d_decode_tile_sbrow(t)) goto error;
++                    if (dav1d_decode_tile_sbrow(t)) {
++                        dav1d_av1gpu_clear_coefs(f);
++                        goto error;
++                    }
 +                }
 +                if (IS_INTER_OR_SWITCH(f->frame_hdr))
 +                    dav1d_refmvs_save_tmvs(&f->c->refmvs_dsp, &t->rt,
@@ -151,7 +162,7 @@ index a5f044d..da73363 100644
      for (int n = 0; n < f->sb128w * f->frame_hdr->tiling.rows; n++)
          reset_context(&f->a[n], IS_KEY_OR_INTRA(f->frame_hdr), 0);
  
-@@ -3615,7 +3705,7 @@ int dav1d_submit_frame(Dav1dContext *const c) {
+@@ -3615,7 +3716,7 @@ int dav1d_submit_frame(Dav1dContext *const c) {
      const int uses_2pass = c->n_fc > 1;
      const int cols = f->frame_hdr->tiling.cols;
      const int rows = f->frame_hdr->tiling.rows;
@@ -160,7 +171,7 @@ index a5f044d..da73363 100644
  
      // ref_mvs
      if (IS_INTER_OR_SWITCH(f->frame_hdr) || f->frame_hdr->allow_intrabc) {
-@@ -3759,6 +3849,12 @@ int dav1d_submit_frame(Dav1dContext *const c) {
+@@ -3759,6 +3860,12 @@ int dav1d_submit_frame(Dav1dContext *const c) {
              goto error;
          }
      } else {
@@ -174,7 +185,7 @@ index a5f044d..da73363 100644
          pthread_mutex_unlock(&c->task_thread.lock);
      }
 diff --git a/src/internal.h b/src/internal.h
-index 6c3b9e8..efd060b 100644
+index 6c3b9e81..0b2f029f 100644
 --- a/src/internal.h
 +++ b/src/internal.h
 @@ -91,6 +91,30 @@ enum TaskType {
@@ -217,7 +228,7 @@ index 6c3b9e8..efd060b 100644
  
      // for scalable references
      struct ScalableMotionParams {
-@@ -458,4 +484,22 @@ struct Dav1dTaskContext {
+@@ -458,4 +484,23 @@ struct Dav1dTaskContext {
      } task_thread;
  };
  
@@ -226,6 +237,7 @@ index 6c3b9e8..efd060b 100644
 +                              void *cookie, int cpu_pass2);
 +
 +int dav1d_av1gpu_walk(Dav1dFrameContext *f);
++void dav1d_av1gpu_clear_coefs(Dav1dFrameContext *f);
 +/* contexte de tâche à utiliser pour le parcours et les filtres enregistrés */
 +Dav1dTaskContext *dav1d_av1gpu_taskctx(Dav1dFrameContext *f);
 +void dav1d_av1gpu_set_worker_tc(Dav1dTaskContext *t);
@@ -241,7 +253,7 @@ index 6c3b9e8..efd060b 100644
 +
  #endif /* DAV1D_SRC_INTERNAL_H */
 diff --git a/src/ipred_prepare.h b/src/ipred_prepare.h
-index 6a7efeb..14fb71e 100644
+index 6a7efeb3..14fb71e5 100644
 --- a/src/ipred_prepare.h
 +++ b/src/ipred_prepare.h
 @@ -75,6 +75,13 @@
@@ -259,7 +271,7 @@ index 6a7efeb..14fb71e 100644
      bytefn(dav1d_prepare_intra_edges)(int x, int have_left, int y, int have_top,
                                        int w, int h, enum EdgeFlags edge_flags,
 diff --git a/src/ipred_prepare_tmpl.c b/src/ipred_prepare_tmpl.c
-index 0bf9de9..8505548 100644
+index 0bf9de94..8505548a 100644
 --- a/src/ipred_prepare_tmpl.c
 +++ b/src/ipred_prepare_tmpl.c
 @@ -114,6 +114,13 @@ bytefn(dav1d_prepare_intra_edges)(const int x, const int have_left,
@@ -277,7 +289,7 @@ index 0bf9de9..8505548 100644
      if (have_top &&
          (av1_intra_prediction_edges[mode].needs_top ||
 diff --git a/src/lib.c b/src/lib.c
-index a97ef1f..7cea77e 100644
+index a97ef1f4..dcb72041 100644
 --- a/src/lib.c
 +++ b/src/lib.c
 @@ -221,9 +221,16 @@ COLD int dav1d_open(Dav1dContext **const c_out, const Dav1dSettings *const s) {
@@ -317,7 +329,7 @@ index a97ef1f..7cea77e 100644
      if (c->tc) {
          struct TaskThreadData *ttd = &c->task_thread;
          if (ttd->inited) {
-@@ -746,3 +764,98 @@ void dav1d_data_unref(Dav1dData *const buf) {
+@@ -746,3 +764,99 @@ void dav1d_data_unref(Dav1dData *const buf) {
  void dav1d_data_props_unref(Dav1dDataProps *const props) {
      dav1d_data_props_unref_internal(props);
  }
@@ -350,6 +362,7 @@ index a97ef1f..7cea77e 100644
 +
 +        const int res = f->av1gpu_res;
 +        if (!res) c->av1gpu_pass1_cb(c->av1gpu_cookie, f);   /* en parallèle */
++        else dav1d_av1gpu_clear_coefs(f);
 +
 +        /* validation et achèvement dans l'ordre de décodage */
 +        pthread_mutex_lock(&c->av1gpu_mtx);
@@ -417,7 +430,7 @@ index a97ef1f..7cea77e 100644
 +    c->av1gpu_post_cb = cb;
 +}
 diff --git a/src/thread_task.c b/src/thread_task.c
-index dc062ed..2ded66b 100644
+index dc062ed6..2ded66bc 100644
 --- a/src/thread_task.c
 +++ b/src/thread_task.c
 @@ -210,11 +210,13 @@ static inline int merge_pending(const Dav1dContext *const c) {

@@ -157,6 +157,15 @@ typedef struct Av1P1Frame {
     ptrdiff_t ref_stride[3];
     int ref_w4, ref_h4;       /* taille de la trame en unités de 4 pixels (luma) */
 
+    /* AV1P1_FALLBACK : la trame n'est pas reconstructible par le GPU (fonction non gérée,
+       superres, IntraBC) ; dav1d la reconstruit sur le CPU juste après le rappel, dans
+       cur_data. Sinon, cur_data est l'image de dav1d où recopier le résultat du GPU
+       (pour qu'elle serve de référence à une trame reconstruite par le CPU, et pour la
+       sortie normale de dav1d, film grain compris). */
+    int cpu_fallback;
+    uint8_t *cur_data[3];
+    ptrdiff_t cur_stride[2];  /* en octets (0 = luma, 1 = chroma) */
+
     void *internal;           /* Dav1dFrameContext * (usage interne d'av1gpu) */
 } Av1P1Frame;
 
@@ -171,6 +180,8 @@ enum {
                               transformée (aux1 = nombre), en 16 bits si 8 bits */
     AV1P1_CDEF       = 16, /* idem pour le CDEF (avec NO_FILTERS la référence garde le CDEF) */
     AV1P1_DEBLOCK    = 8, /* enregistre les arêtes du déblocage ; avec NO_FILTERS, la référence garde le déblocage seul */
+    AV1P1_FALLBACK   = 256,/* trames non gérées par le GPU : 2e passe de dav1d sur le CPU
+                              (mono-fil seulement), cpu_fallback = 1 dans le rappel */
     AV1P1_NO_FILTERS = 4, /* avec CAPTURE : la 2e passe de dav1d n'applique aucun filtre,
                              l'image obtenue est la reconstruction pure (référence) */
 };
@@ -191,6 +202,8 @@ void av1p1_swap_buffers(Av1P1Bufs *b);
  * fn doit recopier les old_bytes premiers octets. NULL : realloc. */
 typedef void *(*Av1P1Realloc)(void *opaque, void *old, size_t old_bytes, size_t new_bytes);
 void av1p1_set_coef_alloc(Av1P1Realloc fn, void *opaque);
+/* Tests (AV1P1_FALLBACK) : une trame sur n reconstruite par le CPU (1 = toutes, 0 = aucune forcée) */
+void av1p1_set_force_fallback(int every);
 int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags);
 /* Pont parallèle : n fils (1 à 4) font le parcours de trames différentes en
  * même temps ; le rappel reste appelé dans l'ordre de décodage. Seulement en

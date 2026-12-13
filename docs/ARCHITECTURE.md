@@ -142,7 +142,8 @@ Version de dav1d épinglée : `114adddfa8b6f783c3deff10fe61b112329f1810`
 | 6a    | Inter : compensation de mouvement simple (8-tap, bilinéaire), bords écrêtés | ✅ bit-exact |
 | 6b    | Inter : prédiction composée (moyenne, pondérée, masques wedge/segmentation) | ✅ |
 | 6c    | Inter : warp 8x8 (put) ✅ ; reste warp prep (composé), inter-intra, OBMC, mise à l'échelle, IntraBC | en cours |
-| 7     | Film grain, superres, sortie vers mpv (dmabuf / Vulkan)     | à faire     |
+| 7a    | **Décodeur utilisable** (`av1gpu`, `src/av1gpu.h`) : toute trame décodée, repli CPU par trame (superres, échelle, IntraBC), film grain par dav1d, sortie y4m | ✅ identique à dav1d |
+| 7b    | Superres, mise à l'échelle et IntraBC sur le GPU ; film grain GPU ; sortie vers mpv sans relecture (dmabuf / Vulkan) | à faire |
 | 8     | Optimisation Adreno : regrouper les petits blocs, int16, sous-groupes | à faire |
 
 Chaque étape finit par un test qui compare au résultat de dav1d.
@@ -252,6 +253,37 @@ l'exactitude des trames précédentes.
 - **Shared memory : 16 Ko** par workgroup (64×64 int32), le minimum garanti
   par Vulkan, donc compatible Turnip/Adreno.
 
+
+## Décodeur complet et repli CPU (`src/av1gpu_dec.c`)
+
+Le pont est attaché avec `AV1P1_FALLBACK`. Après le parcours d'une trame, il
+décide si le GPU sait la reconstruire : aucune fonction non gérée enregistrée,
+pas de superres, pas d'IntraBC. Sinon il met `av1gpu_cpu_pass2` à 1 dans le
+contexte de dav1d : le patch relit ce drapeau juste après le rappel et lance
+la 2e passe CPU (reconstruction + filtres + superres) sur cette trame seule.
+Les coefficients ne sont alors pas remis à zéro par le pont (la 2e passe de
+dav1d le fait).
+
+Pour que la 2e passe CPU trouve ses références, chaque image reconstruite
+par le GPU est recopiée dans l'image de dav1d (`cur_data`). Dans l'autre sens,
+une trame faite par le CPU n'est pas dans l'atlas du GPU : la trame GPU qui la
+référence l'envoie depuis l'image de dav1d (mécanisme déjà utilisé en début de
+flux). Les images sortent ensuite par l'API normale de dav1d
+(`dav1d_get_picture`) : ordre d'affichage, `show_existing_frame`, film grain.
+
+Une trame en erreur pendant la 1re passe n'arrive jamais au rappel : le patch
+efface alors tout le tampon de coefficients (`dav1d_av1gpu_clear_coefs`), qui
+sinon garderait des coefficients parasites pour la trame suivante.
+
+Vérifié (`av1gpu --verify`, `--cpu-every 1/2/3`) sur des flux aomenc, SVT-AV1 et
+ffmpeg : 4:0:0 à 4:4:4, 8/10/12 bits, sans perte, tuiles, dimensions impaires,
+film grain 8 et 10 bits, superres, redimensionnement, IntraBC, S-frames,
+résilience aux erreurs, OBU bruts ; et sur 60 flux corrompus (`--no-asm`).
+
+Pistes pour la vitesse : ne relire que les images affichées ou référencées par
+une trame CPU ; GPU asynchrone (2 à 3 trames en vol, comme `test_recon -play`) ;
+dav1d multi-fils (le repli CPU demande alors une 2e passe dans le fil
+consommateur) ; affichage direct depuis l'atlas.
 
 ## Références gardées par le GPU
 

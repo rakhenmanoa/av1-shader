@@ -64,6 +64,7 @@ typedef struct Bridge {
     size_t lfe_n, lfe_cap;
     uint8_t *lvb;             /* copie des niveaux de déblocage */
     int zeroed;               /* coefficients déjà remis à zéro par build_jobs */
+    int fallback;             /* trame courante reconstruite par la 2e passe CPU de dav1d */
     /* tables d'adresses de la trame en cours (locate, find_src) */
     struct { const uint8_t *base, *end; uint32_t stride; int slot, pl, id; uint64_t rcp; } sm[21];
     int nsm, sm_last;
@@ -140,6 +141,9 @@ static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
 static int g_master_used;
 static int g_gen;                 /* incrémenté à chaque av1p1_attach (nouveau décodeur) */
 static __thread int g_br_gen;
+static int g_force_every;         /* tests : repli CPU forcé une trame sur n (1 = toutes) */
+static long g_force_n;
+void av1p1_set_force_fallback(int every) { g_force_every = every; g_force_n = 0; }
 
 /* causes des fonctions non gérées (voir Av1P1Frame.unsup_kind) */
 enum { UK_OTHER, UK_BLEND, UK_BLEND_DIR, UK_WARP, UK_SCALED, UK_INTRA_BUF, UK_COUNT };
@@ -1171,7 +1175,7 @@ static void build_jobs(Bridge *br, Dav1dFrameContext *f)
     static int chk = -1;
     if (chk < 0) chk = getenv("AV1GPU_COEF_CHECK") != NULL;
     /* remise à zéro limitée aux zones copiées : sans passe 2 CPU, et si tout a été enregistré */
-    const int zero_after = compact && !(br->flags & AV1P1_CPU_PASS2) && !br->n_unsup && !chk;
+    const int zero_after = compact && !(br->flags & AV1P1_CPU_PASS2) && !br->n_unsup && !br->fallback && !chk;
     br->zeroed = zero_after;
     br->jobs = grow(br->jobs, &br->jobs_cap, br->n_rec + 1, sizeof(Av1TxJob));
     size_t ncf = 0;
@@ -1368,6 +1372,9 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
         g_br = br;
         g_br_gen = __atomic_load_n(&g_gen, __ATOMIC_ACQUIRE);
     }
+    br->fallback = 0;
+    if ((br->flags & AV1P1_FALLBACK) && !(br->flags & AV1P1_CPU_PASS2))
+        ((Dav1dContext *)f->c)->av1gpu_cpu_pass2 = 0;
     br->fr = (Av1P1Frame){
         .seq = f->seq_hdr, .hdr = f->frame_hdr,
         .width = f->frame_hdr->width[0], .height = f->frame_hdr->height,
@@ -1415,6 +1422,14 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     g_walking = 1;
     dav1d_av1gpu_walk(f);
     g_walking = 0;
+    if ((br->flags & AV1P1_FALLBACK) && !(br->flags & AV1P1_CPU_PASS2) && f->c->n_fc == 1 &&
+        (br->n_unsup || f->frame_hdr->allow_intrabc || !br->n_ops ||
+         (g_force_every > 0 && g_force_n++ % g_force_every == 0) ||
+         f->frame_hdr->width[0] != f->frame_hdr->width[1])) {
+        /* la 2e passe de dav1d suit le rappel (patch : av1gpu_cpu_pass2 relu après) */
+        br->fallback = 1;
+        ((Dav1dContext *)f->c)->av1gpu_cpu_pass2 = 1;
+    }
     tm1 = p1_now(); p1_t[1] += tm1 - tm0; tm0 = tm1;
     br->lfe_n = 0;
     br->fr.lf_masks = 0;
@@ -1510,6 +1525,10 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     memcpy(br->fr.refs, br->refs, sizeof(br->refs));
     br->fr.n_pair_err = br->pair_err;
     br->fr.cur_key = f->cur.data[0];
+    br->fr.cpu_fallback = br->fallback;
+    for (int i = 0; i < 3; i++) br->fr.cur_data[i] = f->cur.data[i];
+    br->fr.cur_stride[0] = f->cur.stride[0];
+    br->fr.cur_stride[1] = f->cur.stride[1];
 
     if (br->flags & AV1P1_CAPTURE) {
         memcpy(br->fr.live, g_live, sizeof(g_live));
@@ -1540,7 +1559,7 @@ static void on_commit_br(Bridge *br, Dav1dFrameContext *f)
     /* La 1re passe n'écrit que les coefficients non nuls et suppose le tampon
      * à zéro ; c'est d'habitude la 2e passe de dav1d qui le remet à zéro.
      * Sans elle, on le fait ici, une fois les données consommées. */
-    if (!(br->flags & AV1P1_CPU_PASS2) && !br->zeroed) {
+    if (!(br->flags & AV1P1_CPU_PASS2) && !br->fallback && !br->zeroed) {
         const double tz = p1_now();
         zero_coefs(f);
         p1_t[4] += p1_now() - tz;
@@ -1597,6 +1616,7 @@ int av1p1_attach(Dav1dContext *c, Av1P1Callback cb, void *opaque, int flags)
     br->cb = cb;
     br->opaque = opaque;
     if (flags & AV1P1_CAPTURE) flags |= AV1P1_CPU_PASS2;
+    if (flags & AV1P1_CAPTURE) flags &= ~AV1P1_FALLBACK;
     if (!(flags & AV1P1_CAPTURE)) flags &= ~AV1P1_NO_FILTERS;
     br->flags = flags;
     /* br vit autant que le processus (un par décodeur ouvert) */

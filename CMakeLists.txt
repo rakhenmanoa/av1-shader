@@ -175,6 +175,14 @@ if(DAV1D_LIB)
   add_library(av1gpu_recon STATIC src/av1_recon.c src/av1_pass1.c)
   target_include_directories(av1gpu_recon PUBLIC ${DAV1D_INCLUDES} ${DAV1D_SRC_DIR} ${DAV1D_BUILD_DIR})
   target_link_libraries(av1gpu_recon PUBLIC av1gpu)
+  # décodeur utilisable : bibliothèque (API av1gpu.h) et outil en ligne de commande
+  add_library(av1gpu_dec STATIC src/av1gpu_dec.c)
+  target_link_libraries(av1gpu_dec PUBLIC av1gpu_recon ${DAV1D_LIB} Threads::Threads m)
+  add_executable(av1gpu-dec src/main_dec.c)
+  target_link_libraries(av1gpu-dec av1gpu_dec)
+  set_target_properties(av1gpu-dec PROPERTIES OUTPUT_NAME av1gpu)
+  install(TARGETS av1gpu-dec RUNTIME DESTINATION bin)
+
   add_executable(test_recon tests/test_recon.c)
   target_link_libraries(test_recon av1gpu_recon ${DAV1D_LIB} Threads::Threads m)
   # fenêtre d'affichage (option -w) si SDL2 est installé

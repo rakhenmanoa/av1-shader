@@ -4,15 +4,46 @@ Décodeur AV1 **hybride** : le CPU décode le flux (1re passe de dav1d,
 légèrement patchée), et toute la reconstruction tourne en **shaders Vulkan
 compute** (transformées, prédiction, filtres).
 
-**État : ça ne décode pas encore de vidéo.** Fait, et vérifié contre dav1d :
+**État : décodeur utilisable.** `av1gpu` décode n'importe quel flux AV1
+(profils 0, 1, 2 ; 8, 10, 12 bits ; 4:0:0, 4:2:0, 4:2:2, 4:4:4 ; tuiles ; film
+grain) et rend des images **identiques à dav1d**, vérifiables image par image
+(`--verify`).
 
-- runtime Vulkan (GPU intégrés et dédiés : Adreno, Intel, NVIDIA, AMD) ;
-- analyse complète des en-têtes de séquence et de trame, découpage des tuiles ;
-- décodeur arithmétique AV1 (msac) en shader (conservé en option : trop lent
-  pour une seule tuile, voir `bench_msac`) ;
-- export de la 1re passe de dav1d (blocs, coefficients) vers av1gpu ;
-- transformées inverses AV1 complètes en shader ;
-- fonctions de prédiction intra AV1 complètes en shader (tous les modes).
+- reconstruction GPU : intra (tous modes, CFL, palette), inter (MC, composées,
+  masques, warp, OBMC, inter-intra), déblocage, CDEF, loop restoration ;
+- **repli CPU automatique**, trame par trame, pour ce que le GPU ne fait pas
+  encore (superres, références mises à l'échelle, IntraBC) : la 2e passe de
+  dav1d reconstruit la trame à partir des références produites par le GPU ;
+- film grain appliqué par dav1d à la sortie.
+
+Première version : correcte avant d'être rapide (dav1d mono-fil, GPU
+synchrone, chaque image relue vers le CPU). Le mode lecture rapide de
+`test_recon -play` reste disponible pour les mesures.
+
+## Utilisation
+
+```sh
+./build/av1gpu video.ivf -o sortie.y4m          # décode toute la vidéo
+./build/av1gpu video.ivf -o - | mpv -           # lecture
+./build/av1gpu video.ivf --verify               # compare chaque image à dav1d
+ffmpeg -i video.mkv -c:v copy -an video.ivf     # .mkv/.webm/.mp4 -> .ivf
+```
+
+Entrées : IVF ou OBU bruts (`.obu`, « section 5 »), `-` pour l'entrée
+standard. Sortie : `.y4m` (ou `-`), sinon YUV brut. Options : `-n N` (N
+images), `--no-grain`, `--oppoint N`, `--alllayers`, `--no-asm` (dav1d sans
+assembleur : référence exacte même pour un flux invalide, voir plus bas),
+`--cpu-every N` (test : une trame sur N forcée sur le CPU), `-v`, `-q`.
+
+Bibliothèque : `src/av1gpu.h` (`av1gpu_open`, `av1gpu_send_data`,
+`av1gpu_get_picture`, `av1gpu_close`), même modèle que l'API de dav1d, les
+images rendues sont des `Dav1dPicture`.
+
+Vérification de bout en bout : `tests/verif_dec.sh dossier_de_videos` décode
+chaque vidéo deux fois (GPU, puis une trame sur deux sur le CPU) et compare
+à dav1d. Sur un flux **invalide**, l'assembleur de dav1d (arithmétique 16 bits
+saturée) peut s'écarter de son propre code C, que le GPU reproduit : comparer
+alors avec `--no-asm`.
 
 Voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le plan complet.
 
@@ -31,6 +62,8 @@ cmake -S . -B build -G Ninja
 ninja -C build
 ./build/av1gpu-info video.ivf --gpu
 ```
+
+Le décodeur `av1gpu` a besoin de dav1d patché (section suivante).
 
 ## GPU pris en charge
 
@@ -74,6 +107,8 @@ ninja -C build
 
 | Test         | Vérifie                                                         |
 |--------------|-----------------------------------------------------------------|
+| `av1gpu x.ivf --verify` | **décodeur complet** : chaque image rendue (film grain compris) == dav1d |
+| `tests/verif_dec.sh dossier` | idem sur toutes les vidéos, avec et sans repli CPU forcé |
 | `test_itx`   | transformées inverses : 549 366 blocs, 8 et 10 bits             |
 | `test_msac`  | décodeur arithmétique : ~4,7 millions de symboles + état des CDF |
 | `test_parse` | en-têtes de séquence et de trame, image par image, contre libdav1d |
@@ -97,6 +132,11 @@ src/vk.c                runtime Vulkan compute minimal
 src/ivf.c               lecture des fichiers IVF
 src/av1_parse.c         en-têtes de séquence et de trame, tuiles (porté de dav1d)
 src/main_info.c         outil av1gpu-info (-v : une ligne par trame)
+src/av1gpu.h            API du décodeur (av1gpu_open / send_data / get_picture)
+src/av1gpu_dec.c        décodeur : dav1d passe 1 + GPU, repli CPU par trame
+src/main_dec.c          outil av1gpu (y4m, --verify)
+src/av1_pass1.c         pont vers les structures internes de dav1d
+src/av1_recon.c         planification et exécution GPU d'une trame
 tests/                  comparaisons avec dav1d
 ```
 
