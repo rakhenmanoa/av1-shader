@@ -54,7 +54,7 @@ struct Av1Recon {
     size_t map_cap[3];
     int pq[VK_SLOTS], npq;            /* emplacements soumis, pas encore attendus (ordre) */
     VkCtx *vk;
-    VkPipe pred, resid, mc, comp, lf, lfm, cdef, cdefm, copy, copy2, copyup, refcopy, lr, out8, fused, inter, fusedclk, fusedtrc;
+    VkPipe pred, resid, mc, comp, lf, lfm, cdef, cdefm, copy, copy2, copyup, refcopy, refback, lr, out8, fused, inter, fusedclk, fusedtrc;
     int clk;                    /* mesure AV1GPU_CLOCK : cycles par phase (shader fusionné avec horloge) */
     double clk_acc[64]; long clk_frames;
     int split_inter;            /* MC et composées dans recon_inter (pipeline léger) */
@@ -126,11 +126,12 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->lf, recon_lf_spv, sizeof(recon_lf_spv), 3, 48) ||
         vk_pipe_create(vk, &r->lfm, recon_lfm_spv, sizeof(recon_lfm_spv), 3, 72) ||
         vk_pipe_create(vk, &r->cdef, recon_cdef_spv, sizeof(recon_cdef_spv), 3, 48) ||
-        vk_pipe_create(vk, &r->cdefm, recon_cdefm_spv, sizeof(recon_cdefm_spv), 3, 48) ||
+        vk_pipe_create(vk, &r->cdefm, recon_cdefm_spv, sizeof(recon_cdefm_spv), 3, 72) ||
         vk_pipe_create(vk, &r->copy, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->copy2, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->copyup, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->refcopy, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
+        vk_pipe_create(vk, &r->refback, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
         vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48) ||
         vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48) ||
         vk_pipe_create(vk, &r->fused, fused_spv, fused_bytes, r->gt ? 10 : 8, 72) ||
@@ -228,6 +229,7 @@ void av1_recon_destroy(Av1Recon *r)
     if (r->atlas_ok) vk_buf_destroy(r->vk, &r->atlas);
     vk_pipe_destroy(r->vk, &r->copyup);
     vk_pipe_destroy(r->vk, &r->refcopy);
+    vk_pipe_destroy(r->vk, &r->refback);
     vk_pipe_destroy(r->vk, &r->pred);
     vk_pipe_destroy(r->vk, &r->resid);
     vk_pipe_destroy(r->vk, &r->mc);
@@ -420,6 +422,12 @@ static int intra_reads(const Av1Op *o, int exact, Rect q[2])
         q[n++] = (Rect){ o->x - (tl && hl ? 1 : 0), o->y - 1,
                          o->x + (nt ? o->w : 1) + (nt && (need & 8) && (o->flags & AV1_OPF_TR) ? mn : 0), o->y };
     return n;
+}
+
+/* source d'une copie IntraBC (dans l'image courante), marge du filtre bilinéaire comprise */
+static Rect ibc_read(const Av1Op *o)
+{
+    return (Rect){ o->b, o->flags, o->b + o->w + (o->angle != 0), o->flags + o->h + (o->a != 0) };
 }
 
 /* charge approchée d'une opération pour le remplissage des niveaux (pixels équivalents MC) */
@@ -635,6 +643,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             case AV1_OP_RESID:
                 map_raise(m, o->x, o->y, o->x + o->w, o->y + o->h, hh + 1);
                 break;
+            case AV1_OP_MC:
+                if (o->tile_w4 < 0) {
+                    const Rect q = ibc_read(o);
+                    map_raise(m, q.x0, q.y0, q.x1, q.y1, hh + 1);
+                }
+                break;
             case AV1_OP_COMP:
                 if (o->mode == 2 && o->tile_w4 == 1 && o->aux2 >= 0 && height[o->aux2] < hh + 1) height[o->aux2] = hh + 1;
                 break;
@@ -676,6 +690,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         }
         case AV1_OP_RESID:
             rd = map_max(m, o->x, o->y, o->x + o->w, o->y + o->h);
+            break;
+        case AV1_OP_MC:
+            if (o->tile_w4 < 0) {
+                const Rect q = ibc_read(o);
+                rd = map_max(m, q.x0, q.y0, q.x1, q.y1);
+            }
             break;
         case AV1_OP_COMP:
             if (o->mode == 2 && o->tile_w4 == 1 && o->aux2 >= 0) rd = level[o->aux2];
@@ -837,7 +857,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     {   /* seul le tampon de la trame finale est relu ; les autres restent en VRAM */
         VkBuf *down_never[] = { &r->F->bops, &r->F->bext, &r->F->bpool, &r->F->bac, cb, &r->F->bmask, lfb, levb, cdb, &r->F->blr };
         for (size_t k = 0; k < sizeof down_never / sizeof *down_never; k++) down_never[k]->no_down = 1;
-        r->F->bpix.no_up = 0; r->F->bpix2.no_up = 1; r->F->bpix3.no_up = 1;
+        r->F->bpix2.no_up = 1; r->F->bpix3.no_up = 1;
         r->F->bpix.no_down = r->F->bpix2.no_down = r->F->bpix3.no_down = 1;
     }
     const double tq3 = now_us();
@@ -857,8 +877,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         if (cls[i] == 0) partner[i] = (int32_t)pos;   /* devient la position triée de la prédiction */
         if (s->kind == AV1_OP_MC) {
             Av1Op *dd = (Av1Op *)d;   /* champs < 64 octets seulement */
-            dd->tile_w4 = (int32_t)refoff[s->tile_w4][s->plane];
-            dd->tile_h4 = refw[s->tile_w4][s->plane];
+            dd->tile_w4 = s->tile_w4 < 0 ? r->poff[s->plane] : (int32_t)refoff[s->tile_w4][s->plane];
+            dd->tile_h4 = s->tile_w4 < 0 ? r->pst[s->plane] : refw[s->tile_w4][s->plane];
             if (s->mode == 10) { memcpy(ext + (size_t)pos * 16, s->e, 16); if (pos + 1 > ext_end) ext_end = pos + 1; }
         } else if (s->kind == AV1_OP_COMP) {
             if (pos + 1 > ext_end) ext_end = pos + 1;
@@ -898,10 +918,16 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         size_t have = pool_need;
         memcpy(r->F->bpool.map, fr->op_pool, have * 4);
     }
-    r->F->bpix.gpu_zero = vk->use_staging;     /* VRAM : mise à zéro par le GPU, rien à envoyer */
-    if (!vk->use_staging) memset(r->F->bpix.map, 0, total * 2);
-    r->F->bac.gpu_zero = vk->use_staging;
-    if (!vk->use_staging) memset(r->F->bac.map, 0, (fr->n_ac ? fr->n_ac : 1) * 4);
+    /* image et AC de CFL : jamais lus avant d'être écrits, donc ni envoyés ni mis à zéro.
+     * AV1GPU_POISON=hexa (vérification) les remplit d'un motif qui rendrait une telle lecture visible. */
+    static int poison = -1;
+    if (poison < 0) poison = getenv("AV1GPU_POISON") != NULL;
+    r->F->bpix.no_up = r->F->bac.no_up = r->F->bmask.no_up = 1;   /* masques calculés : écrits par le GPU */
+    r->F->bpix.gpu_zero = r->F->bac.gpu_zero = poison && vk->use_staging;
+    if (poison && !vk->use_staging) {
+        memset(r->F->bpix.map, 0xc8, total * 2);
+        memset(r->F->bac.map, 0xc8, (fr->n_ac ? fr->n_ac : 1) * 4);
+    }
     if (cb == &r->F->bcoef) {
         if (fr->n_coefs) memcpy(cb->map, fr->coefs, fr->n_coefs * (fr->coef_bytes ? fr->coef_bytes : 4));
     } else {   /* déjà en place : seule la taille utile part en VRAM */
@@ -914,7 +940,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     VkBuf *br_[3] = { &r->F->bops, cb, &r->F->bpix };
     vk_pipe_bind(vk, &r->pred, bp);
     vk_pipe_bind(vk, &r->resid, br_);
-    VkBuf *bm[4] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bext };
+    VkBuf *refb = fr->intrabc ? &r->F->bpix : &r->atlas;   /* IntraBC : pas d'autre référence que l'image courante */
+    VkBuf *bm[4] = { &r->F->bops, refb, &r->F->bpix, &r->F->bext };
     vk_pipe_bind(vk, &r->mc, bm);
     /* déblocage : arêtes verticales d'abord, puis horizontales */
     uint32_t nlf0 = 0;
@@ -934,13 +961,15 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     VkBuf *cbuf = fr->n_cdef ? &r->F->bpix2 : &r->F->bpix;
     r->F->bfin = fr->n_lr ? &r->F->bpix3 : cbuf;
     r->F->bfin->no_down = (r->want_out8 && !r->keep_full) || r->discard;
+    /* CDEF dernière étape : il écrit directement dans l'atlas (pas de recopie de l'image) */
+    const int direct = fr->n_cdef && fr->cdef_masks && !fr->n_lr;
     const int o8w = fr->width & ~1, o8h = fr->height & ~1;
     const size_t o8words = ((size_t)o8w * o8h * 3 / 2 + 3) / 4;
     if (r->want_out8) {
         if (vk_buf_reserve(vk, &r->F->bout8, o8words * 4)) { free(level); free(cls); free(partner); free(start); free(fill); return -1; }
         r->F->bout8.no_up = 1;
         r->F->bout8.no_down = 0;
-        VkBuf *bo[2] = { r->F->bfin, &r->F->bout8 };
+        VkBuf *bo[2] = { direct ? &r->atlas : r->F->bfin, &r->F->bout8 };
         vk_pipe_bind(vk, &r->out8, bo);
         r->F->o8_w = o8w; r->F->o8_h = o8h;
     }
@@ -949,26 +978,28 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     vk_pipe_bind(vk, &r->lr, blrb);
     VkBuf *bcp2[2] = { cbuf, &r->F->bpix3 };
     vk_pipe_bind(vk, &r->copy2, bcp2);
-    VkBuf *bcd[3] = { cdb, &r->F->bpix, &r->F->bpix2 };
+    VkBuf *bcd[3] = { cdb, &r->F->bpix, direct ? &r->atlas : &r->F->bpix2 };
     vk_pipe_bind(vk, fr->cdef_masks ? &r->cdefm : &r->cdef, bcd);
     VkBuf *bcp[2] = { &r->F->bpix, &r->F->bpix2 };
     vk_pipe_bind(vk, &r->copy, bcp);
     if (n_up) { VkBuf *bu[2] = { &r->F->bup, &r->atlas }; vk_pipe_bind(vk, &r->copyup, bu); }
     VkBuf *brc[2] = { r->F->bfin, &r->atlas };
     vk_pipe_bind(vk, &r->refcopy, brc);
+    VkBuf *brb[2] = { &r->atlas, r->F->bfin };
+    vk_pipe_bind(vk, &r->refback, brb);
     VkBuf *bl[3] = { lfb, levb, &r->F->bpix };
     vk_pipe_bind(vk, &r->lf, bl);
     vk_pipe_bind(vk, &r->lfm, bl);
-    VkBuf *bc[6] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
+    VkBuf *bc[6] = { &r->F->bops, refb, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext };
     vk_pipe_bind(vk, &r->comp, bc);
     if (r->fuse) {
-        VkBuf *bf[10] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->scr, &r->scr };
+        VkBuf *bf[10] = { &r->F->bops, refb, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->scr, &r->scr };
         vk_pipe_bind(vk, &r->fused, bf);
         vk_pipe_bind(vk, &r->inter, bf);
         if ((r->clk || r->trc) && !vk_buf_reserve(vk, &r->F->bdbg, 2048)) {
             memset(r->F->bdbg.map, 0, 2048);
             r->F->clk_pending = 1;
-            VkBuf *bfc[9] = { &r->F->bops, &r->atlas, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
+            VkBuf *bfc[9] = { &r->F->bops, refb, &r->F->bpix, &r->F->bpool, &r->F->bmask, &r->F->bext, &r->F->bac, cb, &r->F->bdbg };
             vk_pipe_bind(vk, r->clk ? &r->fusedclk : &r->fusedtrc, bfc);
         }
     }
@@ -1133,7 +1164,11 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             const uint32_t wg = (uint32_t)((q[0] + 15) >> 4) * (uint32_t)((q[1] + 15) >> 4);
             const uint32_t gx = wg < 65535 ? wg : 65535, gy = (wg + gx - 1) / gx;
             pcs[ns] = (PC){ { bdmax, r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
-                              q[0], q[1], q[2], q[3], q[4] } };
+                              q[0], q[1], q[2], q[3], q[4],
+                              direct ? (int32_t)(cur_slot * refsz + tpoff[0]) : r->poff[0],
+                              direct ? (int32_t)(cur_slot * refsz + tpoff[1]) : r->poff[1],
+                              direct ? (int32_t)tpcw[0] : r->pst[0], direct ? (int32_t)tpcw[1] : r->pst[1],
+                              direct ? fh : r->ph[0], direct ? (fh + ssv) >> ssv : r->ph[1] } };
             steps[ns] = (VkStep){ &r->cdefm, NULL, gx, gy, 1 };
             ns++;
         }
@@ -1169,6 +1204,14 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     /* la trame finale devient une référence de l'atlas */
     for (int p = 0; p < r->nplanes; p++) {
         const int cw = (int)tpcw[p], ch = p ? (fh + ssv) >> ssv : fh;
+        if (direct) {   /* déjà dans l'atlas ; recopie inverse seulement si le CPU relit l'image */
+            if (r->F->bfin->no_down) break;
+            pcs[ns] = (PC){ { (int32_t)(cur_slot * refsz + tpoff[p]), cw, r->poff[p], r->pst[p], cw, ch } };
+            steps[ns] = (VkStep){ &r->refback, NULL, (uint32_t)(cw + 255) / 256, (uint32_t)(ch < 512 ? ch : 512), 1 };
+            steps[ns].nobar = p > 0;
+            ns++;
+            continue;
+        }
         pcs[ns] = (PC){ { r->poff[p], r->pst[p], (int32_t)(cur_slot * refsz + tpoff[p]), cw, cw, ch } };
         steps[ns] = (VkStep){ &r->refcopy, NULL, (uint32_t)(cw + 255) / 256, (uint32_t)(ch < 512 ? ch : 512), 1 };
         steps[ns].nobar = p > 0;   /* plans indépendants */
@@ -1180,6 +1223,10 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                           (lay != DAV1D_PIXEL_LAYOUT_I444 ? 32 : 0) | (lay == DAV1D_PIXEL_LAYOUT_I420 ? 64 : 0);
         pcs[ns] = (PC){ { o8w, o8h, o8w / 2, o8h / 2, r->poff[0], r->poff[1], r->poff[2],
                           r->pst[0], r->pst[1], r->pst[2], flags, (int32_t)o8words } };
+        for (int p = 0; p < 3 && direct; p++) {   /* lue dans l'atlas */
+            pcs[ns].i[4 + p] = (int32_t)(cur_slot * refsz + tpoff[p]);
+            pcs[ns].i[7 + p] = (int32_t)tpcw[p];
+        }
         steps[ns] = (VkStep){ &r->out8, NULL, 1024, 1, 1 };
         ns++;
     }
@@ -1190,7 +1237,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         steps[k].tag = pp == &r->inter ? 8 : pp == &r->pred ? 9 : pp == &r->mc ? 10 : pp == &r->resid ? 11 : pp == &r->comp ? 12 :
                        pp == &r->fused || pp == &r->fusedclk || pp == &r->fusedtrc ? 1 :
                        pp == &r->lf || pp == &r->lfm ? 2 : pp == &r->cdef || pp == &r->cdefm || pp == &r->copy ? 3 : pp == &r->lr || pp == &r->copy2 ? 4 :
-                       pp == &r->refcopy ? 5 : pp == &r->out8 ? 6 : 7;
+                       pp == &r->refcopy || pp == &r->refback ? 5 : pp == &r->out8 ? 6 : 7;
     }
     r->st.plan_us = now_us() - t0;
     { static double a, b, cc, d1, d2, d3, d4; static int k; a += tq0 - t0; b += tq1 - tq0; cc += tq2 - tq1;

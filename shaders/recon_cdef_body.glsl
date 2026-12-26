@@ -104,6 +104,9 @@ TCONST int uvd[8] = int[](7, 0, 2, 4, 5, 6, 6, 6);
     return uvd[d];
 }
 
+#ifndef CDEF_WR   // écriture du pixel (X, Y) du plan ; recon_cdefm la redirige vers l'atlas
+#define CDEF_WR(X, Y, ro, st, v) outp[(ro) + (Y) * (st) + (X)] = uint16_t(uint(v))
+#endif
 // filtre un bloc w x h (un pixel par fil lt) ; écrit aussi le pixel inchangé si la force est nulle
 void cdef_filt(int tid, int bx, int by, int w, int h, int p, int sec, int dir, int damping,
                int edges, int bm8, int ro, int st)
@@ -111,7 +114,7 @@ void cdef_filt(int tid, int bx, int by, int w, int h, int p, int sec, int dir, i
     if (tid >= w * h) return;
     int x = tid % w, y = tid / w;
     int px = int(uint(inp[ro + (by + y) * st + bx + x]));
-    if (p == 0 && sec == 0) { outp[ro + (by + y) * st + bx + x] = uint16_t(uint(px)); return; }
+    if (p == 0 && sec == 0) { CDEF_WR(bx + x, by + y, ro, st, px); return; }
     int sum = 0;
     int mn = px, mx = px;
     int pri_tap = 4 - ((p >> bm8) & 1);
@@ -149,7 +152,7 @@ void cdef_filt(int tid, int bx, int by, int w, int h, int p, int sec, int dir, i
     }
     int r = px + ((sum - (sum < 0 ? 1 : 0) + 8) >> 4);
     if (p != 0 && sec != 0) r = clamp(r, mn, mx);
-    outp[ro + (by + y) * st + bx + x] = uint16_t(uint(r));
+    CDEF_WR(bx + x, by + y, ro, st, r);
 }
 
 // bloc complet (recon_cdef) : direction sur le fil 0, puis filtre

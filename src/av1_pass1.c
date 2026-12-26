@@ -344,7 +344,11 @@ static int find_src(Bridge *br, const Dav1dFrameContext *f, const uint8_t *src,
     if (!(k < br->nsm && src >= br->sm[k].base && src < br->sm[k].end)) {
         for (k = 0; k < br->nsm; k++)
             if (src >= br->sm[k].base && src < br->sm[k].end) break;
-        if (k == br->nsm) return 0;
+        if (k == br->nsm) {     /* IntraBC : la source est l'image courante (référence -1) */
+            if (!f->frame_hdr->allow_intrabc || !locate(f, src, pl_out, sx, sy)) return 0;
+            *id = -1;
+            return 1;
+        }
         br->sm_last = k;
     }
     if (br->sm[k].id == -2) br->sm[k].id = ref_id(br, f, br->sm[k].slot);
@@ -427,8 +431,8 @@ static int resolve_src(Bridge *br, const void *src, SrcDesc *d)
         if (!find_src(br, f, sp, &id, &pl, &sx, &sy)) return 0;
         const int ssh = pl && f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444;
         const int ssv = pl && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
-        d->cw = (br->refs[id].w + ssh) >> ssh;
-        d->ch = (br->refs[id].h + ssv) >> ssv;
+        d->cw = id < 0 ? (f->bw * 4) >> ssh : (br->refs[id].w + ssh) >> ssh;
+        d->ch = id < 0 ? (f->bh * 4) >> ssv : (br->refs[id].h + ssv) >> ssv;
     }
     d->id = id; d->pl = pl; d->sx = sx; d->sy = sy;
     return 1;
@@ -1502,7 +1506,7 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr.op_pool = br->opool;
     br->fr.n_op_pool = br->opool_n;
     br->fr.n_ac = br->ac_n;
-    br->fr.has_inter = f->frame_hdr->allow_intrabc;
+    br->fr.intrabc = f->frame_hdr->allow_intrabc;
     br->fr.n_unsup = br->n_unsup;
     memcpy(br->fr.unsup_kind, br->unsup_kind, sizeof(br->fr.unsup_kind));
     br->fr.n_mask = br->mask_n;

@@ -382,7 +382,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     if (T_last_end > 0) T_idle += t_cb0 - T_last_end;
     c->frames++;
     c->pair_err = fr->n_pair_err;
-    if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d inter=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, (int)fr->n_unsup, fr->has_inter, (int)fr->n_refs);
+    if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d intrabc=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, (int)fr->n_unsup, fr->intrabc, (int)fr->n_refs);
     if (getenv("AV1GPU_OPSUM")) {   /* somme de contrôle de la liste d'opérations (comparer deux machines) */
         uint64_t h = 1469598103934665603ull;
         for (int i = 0; i < fr->n_ops; i++) {
@@ -394,10 +394,9 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
     if (!fr->has_capture && !play) return;
     if (nogpu) { if (getenv("AV1GPU_INFO")) fprintf(stderr, "tuiles %dx%d, mise à jour CDF %s, primary_ref %d\n", fr->hdr->tiling.cols, fr->hdr->tiling.rows, fr->hdr->disable_cdf_update ? "désactivée" : "active", fr->hdr->primary_ref_frame); c->compared++; return; }
-    if (fr->has_inter || fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
+    if (fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
         c->skipped++;
         for (int k = 0; k < 8; k++) c->unsup[k] += fr->unsup_kind[k] > 0;
-        if (fr->has_inter) c->unsup[7]++;
         return;
     }
     if (c->verbose) {
@@ -444,7 +443,8 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     long bad = 0;
     int nbk = 0, bk_x[16], bk_y[16], bk_p[16]; long bk_n[16], bk_tot = 0;   /* blocs 8x8 différents (-v) */
     for (int p = 0; p < np; p++) {
-        const int w = (fr->ref_w4 * 4) >> (p ? ssh : 0), h = (fr->ref_h4 * 4) >> (p ? ssv : 0);
+        /* image visible seulement : le remplissage jusqu'au multiple de 8 ne sert ni à l'affichage ni aux références */
+        const int w = p ? (fr->width + ssh) >> ssh : fr->width, h = p ? (fr->height + ssv) >> ssv : fr->height;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
                 const uint8_t *row = fr->ref_data[p] + (ptrdiff_t)y * fr->ref_stride[p];
@@ -589,7 +589,7 @@ static int run(Ctx *c, const char *path)
         printf("%-22s %4ld trames décodées par le GPU, aucune comparaison avec dav1d%s\n",
                strrchr(path, '/') ? strrchr(path, '/') + 1 : path, c->compared - c0, play ? " (mode lecture)" : "");
     else
-    printf("%-22s %4ld trames, %3ld comparées (%ld ignorées : inter non géré ou IntraBC)  %s\n",
+    printf("%-22s %4ld trames, %3ld comparées (%ld ignorées : image non gérée)  %s\n",
            strrchr(path, '/') ? strrchr(path, '/') + 1 : path, c->frames - f0, c->compared - c0,
            c->skipped - s0, c->compared == c0 ? "rien à comparer" :
            bad ? "ÉCHEC" : "identiques à dav1d");
@@ -732,8 +732,8 @@ int main(int argc, char **argv)
     printf("Filtres actifs : déblocage %ld trames, CDEF %ld, restauration %ld\n", n_dbf, n_cdf, n_lrf);
     if (c.skipped)
         printf("Trames ignorées par cause : inter-intra %ld, OBMC %ld, warp %ld, échelle %ld, "
-               "intra en tampon %ld, autre %ld, IntraBC %ld\n",
-               c.unsup[1], c.unsup[2], c.unsup[3], c.unsup[4], c.unsup[5], c.unsup[0], c.unsup[7]);
+               "intra en tampon %ld, autre %ld\n",
+               c.unsup[1], c.unsup[2], c.unsup[3], c.unsup[4], c.unsup[5], c.unsup[0]);
     if (c.pair_err) printf("ATTENTION : %ld bords mal appariés\n", c.pair_err);
     if (nocmp) printf("RÉSULTAT : non vérifié (comparaison désactivée)\n");
     else

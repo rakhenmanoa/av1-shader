@@ -480,18 +480,6 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         prof_n[slot] = (int)nsteps + 1;
         for (size_t s = 0; s < nsteps; s++) { prof_tag[slot][s + 1] = (uint8_t)steps[s].tag; prof_aux[slot][s + 1] = steps[s].aux; }
     }
-    {   /* les séquences précédentes (autre emplacement) doivent être terminées côté GPU */
-        VkMemoryBarrier prev = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
-                             VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-        };
-        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             0, 1, &prev, 0, NULL, 0, NULL);
-    }
-
     /* tampons distincts utilisés par l'ensemble des étapes */
     VkBuf *uniq[64];
     size_t nu = 0;
@@ -505,31 +493,35 @@ double vk_run_steps(VkCtx *ctx, const VkStep *steps, size_t nsteps)
         }
 
     /* GPU dédié : transit -> VRAM avant le calcul */
-    size_t nup = 0, ndn = 0;
+    /* AV1GPU_POISON=hexa (vérification) : motif écrit à la place des zéros */
+    static uint32_t poison; static int poison_ok;
+    if (!poison_ok) { const char *e = getenv("AV1GPU_POISON"); poison = e ? (uint32_t)strtoul(e, NULL, 16) : 0; poison_ok = 1; }
+    size_t ndn = 0;
     for (size_t k = 0; k < nu; k++) {
         if (uniq[k]->gpu_zero) {
-            vkCmdFillBuffer(cb, uniq[k]->buf, 0, (uniq[k]->size + 3) & ~(VkDeviceSize)3, 0);
-            nup++;
+            vkCmdFillBuffer(cb, uniq[k]->buf, 0, (uniq[k]->size + 3) & ~(VkDeviceSize)3, poison);
         } else if (!uniq[k]->no_up) {
             VkBufferCopy rg = { 0, 0, uniq[k]->size };
             vkCmdCopyBuffer(cb, uniq[k]->stg, uniq[k]->buf, 1, &rg);
-            nup++;
         }
         ndn += !uniq[k]->no_down;
     }
-    if (nup) {
+    {   /* Avant le calcul : envois de cette séquence terminés, et séquences précédentes (autres
+         * emplacements : atlas, brouillon commun) terminées. Les envois eux-mêmes n'attendent
+         * rien : ils n'écrivent que dans les tampons de cet emplacement, libérés par sa
+         * barrière CPU (vk_wait_slot) ; ils se font donc pendant le calcul de la trame d'avant. */
         VkMemoryBarrier up = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
         };
-        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 1, &up, 0, NULL, 0, NULL);
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &up, 0, NULL, 0, NULL);
     }
 
     if (ctx->tsq) {
         vkCmdResetQueryPool(cb, ctx->tsq, 2 * slot, 2);
-        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->tsq, 2 * slot);
+        vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx->tsq, 2 * slot);   /* après la trame précédente */
     }
     if (prof_here)
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, profq, (uint32_t)slot * PROF_MAX);

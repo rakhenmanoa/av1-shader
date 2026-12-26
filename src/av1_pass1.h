@@ -150,7 +150,7 @@ typedef struct Av1P1Frame {
     int n_refs;
     Av1RefPic refs[8];
     long n_pair_err;          /* préparations de bords mal appariées avec leur prédiction (doit être 0) */
-    int has_inter;            /* des blocs inter ont été vus (non gérés : MC ignorée) */
+    int intrabc;              /* image avec IntraBC : MC de référence -1 = image courante, avant filtres (désactivés) */
 
     /* image de référence de dav1d, sans filtres (AV1P1_CAPTURE | AV1P1_NO_FILTERS) */
     const uint8_t *ref_data[3];

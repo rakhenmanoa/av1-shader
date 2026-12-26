@@ -24,7 +24,18 @@ layout(push_constant) uniform PC {
     int poff0, poff1, poff2;
     int pst0, pst1, pst2;
     int bw, bh, sb128w, layout_, damping;
+    int oo0, oo1, ow0, ow1, oh0, oh1;   // sortie : début, pas (= largeur) et hauteur ; V suit U
 } pc;
+
+/* La sortie est l'emplacement de l'atlas de références (plans serrés : les pixels hors de
+ * l'image sont écartés) quand CDEF est la dernière étape, sinon l'image intermédiaire. */
+void out_px(int X, int Y, int pl, int v)
+{
+    const int w = pl == 0 ? pc.ow0 : pc.ow1, h = pl == 0 ? pc.oh0 : pc.oh1;
+    if (X >= w || Y >= h) return;
+    outp[(pl == 0 ? pc.oo0 : pc.oo1 + (pl - 1) * w * h) + Y * w + X] = uint16_t(uint(v));
+}
+#define CDEF_WR(X, Y, ro, st, v) out_px(X, Y, (ro) == pc.poff0 ? 0 : (ro) == pc.poff1 ? 1 : 2, v)
 
 #include "recon_cdef_body.glsl"
 
@@ -84,7 +95,7 @@ void main()
         const int f = sh_flag[(y >> 3) * 8 + (x >> 3)];
         if ((f & 1) != 0 && (f & 2) == 0) {
             const int o = pc.poff0 + (sby * 64 + y) * pc.pst0 + sbx * 64 + x;
-            outp[o] = inp[o];
+            out_px(sbx * 64 + x, sby * 64 + y, 0, int(uint(inp[o])));
         }
     }
     if (has_uv) {
@@ -95,7 +106,7 @@ void main()
                 const int f = sh_flag[(y / bhc) * 8 + (x / bwc)];
                 if ((f & 1) != 0 && (f & 4) == 0) {
                     const int o = plane_off(pl) + ((sby * 64 >> ssv) + y) * plane_st(pl) + (sbx * 64 >> ssh) + x;
-                    outp[o] = inp[o];
+                    out_px((sbx * 64 >> ssh) + x, (sby * 64 >> ssv) + y, pl, int(uint(inp[o])));
                 }
             }
     }
