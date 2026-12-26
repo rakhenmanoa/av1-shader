@@ -157,3 +157,24 @@ grâce à `hd_filt.ivf` : toujours vérifier toutes les vidéos.
 | Décisions de déblocage sur le GPU : le pont copie les masques de dav1d (`filter_y`, `filter_uv`, 1,25 Ko par zone de 128x128, après les corrections de bords de tuiles) ; `recon_lfm` refait les boucles de `filter_plane_cols/rows_y/uv` | **fait** : plus d'enregistrements ni de tri d'arêtes dans le pont (`AV1GPU_LF_REC=1` pour l'ancien chemin) |
 | Décisions de CDEF sur le GPU : le pont copie `cdef_idx` et `noskip_mask` (68 octets par zone) ; `recon_cdefm` refait la boucle de `dav1d_cdef_brow` (blocs sautés, forces, bords) | **fait** (`AV1GPU_CDEF_REC=1` pour l'ancien chemin) |
 | CDEF GPU réécrit : un workgroup de 256 fils par superbloc 64x64, 4 blocs filtrés en parallèle, direction calculée par tous les fils (atomiques entières), blocs non filtrés recopiés dans le shader (plus de copie d'image entière) | **fait**, bit-exact ; première version (un groupe par bloc 8x8 et par plan) : CDEF 0,59 -> 1,37 ms en 4K, à remesurer |
+
+
+## 26 décembre 2026 : planification et soumission
+
+Vérifié bit-exact dans le bac à sable (llvmpipe) ; **vitesse à mesurer sur PC et téléphone**.
+
+| Changement | Effet constaté | Option pour comparer |
+|---|---|---|
+| Dépendances intra exactes : seuls les bords lus par le mode (et présents) comptent, au lieu de toujours attendre haut-droite et bas-gauche | niveaux par image : `i_svt1080` 100,5 -> 23,1 ; `hd_filt` 145,9 -> 66 ; `a` 13,4 -> 7,9 | `AV1GPU_EDGES=0` |
+| Remplissage : inter et résidus sans urgence répartis dans les niveaux étroits (dernier niveau possible = total - hauteur), au lieu d'occuper seuls le niveau 1 ; GPU dédié seulement par défaut | +0,2 à 0,26 ms de planification CPU ; gain GPU à mesurer | `AV1GPU_FILL=0` (n = charge minimale par niveau, 65536 par défaut) |
+| Les envois vers la VRAM n'attendent plus la fin de l'image précédente | à mesurer | - |
+| Images et AC de CFL ni remis à zéro ni envoyés (jamais lus avant écriture) | un `memset` par image en moins sur GPU intégré | - |
+| CDEF écrit directement dans l'atlas (plus de recopie) quand il est la dernière étape | une étape de moins par image | - |
+| IntraBC géré : MC dont la référence est l'image courante | plus d'image ignorée dans `a.ivf` | - |
+
+Vérification : llvmpipe exécute les workgroups presque dans l'ordre, ce qui cache une dépendance
+oubliée. `AV1GPU_REVERSE=1` inverse l'ordre dans chaque niveau, `AV1GPU_POISON=00c800c8` remplit les
+images d'un motif ; la couche Khronos avec `validate_sync` ne signale rien (et signale bien une
+barrière retirée exprès). Essai sans effet, non gardé : portée des diagonales selon l'angle.
+
+Reste non géré : super-résolution et références d'une autre taille.
