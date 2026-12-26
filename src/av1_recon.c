@@ -381,6 +381,54 @@ static void map_set(Map *m, int x0, int y0, int x1, int y1, int v)
     }
 }
 
+/* relève à v les cellules plus basses */
+static void map_raise(Map *m, int x0, int y0, int x1, int y1, int v)
+{
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    int cx0 = x0 >> 2, cy0 = y0 >> 2, cx1 = (x1 + 3) >> 2, cy1 = (y1 + 3) >> 2;
+    if (cx1 > m->cw) cx1 = m->cw;
+    if (cy1 > m->ch) cy1 = m->ch;
+    const int n = cx1 - cx0;
+    const uint16_t vv = (uint16_t)v;
+    for (int y = cy0; y < cy1; y++) {
+        uint16_t *row = m->v + (size_t)y * m->cw + cx0;
+        for (int x = 0; x < n; x++) row[x] = row[x] > vv ? row[x] : vv;
+    }
+}
+
+/* Pixels de bord réellement utilisés par une prédiction intra (mêmes règles que
+ * build_edges du shader et av1_intra_prediction_edges de dav1d) : rectangles
+ * dans le plan ; rend leur nombre (2 au plus : colonne de gauche, ligne du haut). */
+typedef struct Rect { int x0, y0, x1, y1; } Rect;
+static int intra_reads(const Av1Op *o, int exact, Rect q[2])
+{
+    static const uint8_t needs[14] = { 3, 2, 1, 1, 2, 0, 14, 7, 21, 3, 3, 3, 7, 7 };
+    const int hl = o->flags & AV1_OPF_LEFT, ht = o->flags & AV1_OPF_TOP;
+    int n = 0;
+    if (!exact) {
+        if (ht) q[n++] = (Rect){ o->x - 1, o->y - 1, o->x + 2 * o->w, o->y };
+        if (hl) q[n++] = (Rect){ o->x - 1, o->y, o->x, o->y + 2 * o->h };
+        return n;
+    }
+    const int need = needs[o->mode], mn = o->w < o->h ? o->w : o->h;
+    const int nl = need & 1, nt = need & 2, tl = need & 4;
+    if (hl && (nl || (nt && !ht) || (tl && !ht)))
+        q[n++] = (Rect){ o->x - 1, o->y, o->x,
+                         o->y + (nl ? o->h : 1) + (nl && (need & 16) && (o->flags & AV1_OPF_BL) ? mn : 0) };
+    if (ht && (nt || (nl && !hl) || tl))
+        q[n++] = (Rect){ o->x - (tl && hl ? 1 : 0), o->y - 1,
+                         o->x + (nt ? o->w : 1) + (nt && (need & 8) && (o->flags & AV1_OPF_TR) ? mn : 0), o->y };
+    return n;
+}
+
+/* charge approchée d'une opération pour le remplissage des niveaux (pixels équivalents MC) */
+static int op_load(const Av1Op *o)
+{
+    const int px = o->w * o->h;
+    return 256 + (o->kind == AV1_OP_COMP ? 5 * px / 2 : o->kind == AV1_OP_RESID ? 2 * px : px);
+}
+
 /* classe d'exécution : 0 prédictions (une invocation), 1 compensation,
  * 2 résidus, 3 prédiction composée */
 #define NCLS 5   /* prédictions, MC, résidus, composées, résidus joints à leur prédiction */
@@ -518,8 +566,16 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     r->fuse = !getenv("AV1GPU_NOFUSE");
     r->split_inter = !getenv("AV1GPU_NOSPLIT");
     const int join = r->fuse && !getenv("AV1GPU_NOJOIN");
+    /* AV1GPU_EDGES=0 : bords intra supposés complets (ancien calcul) ;
+     * AV1GPU_FILL : 0 = au plus tôt, n > 1 = charge minimale par niveau (défaut selon le GPU) */
+    static int exact = -1, fill_min = -1;
+    if (exact < 0) { const char *e = getenv("AV1GPU_EDGES"); exact = !e || atoi(e); }
+    if (fill_min < 0) {
+        const char *e = getenv("AV1GPU_FILL");
+        fill_min = e ? atoi(e) : vk->use_staging ? 65536 : 0;
+    }
     int maxl = 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n; i++) {   /* classes ; résidus joints à leur prédiction */
         const Av1Op *o = &ops[i];
         cls[i] = (uint8_t)op_class(o->kind);
         partner[i] = -1;
@@ -532,29 +588,86 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
                 cls[qi] == 0 && partner[qi] < 0 &&
                 q->x == o->x && q->y == o->y && q->w == o->w && q->h == o->h &&
                 o->w * o->h <= 1024) {   /* prédiction gardée dans T[3072..4095] du workgroup */
-                level[i] = level[qi];
                 cls[i] = 4;
                 partner[i] = qi;
                 partner[qi] = i;
-                last_on[o->plane] = i;
-                continue;
             }
         }
         if (o->kind == AV1_OP_CFL_AC) last_on[0] = i;   /* lit la luma */
         last_on[o->plane] = i;
+    }
+    /* Remplissage : hauteur de chaque opération (plus longue chaîne d'opérations qui
+     * dépendent d'elle), à rebours ; elle fixe le nombre de niveaux et le dernier
+     * niveau possible de chacune (total - hauteur). */
+    int32_t *height = NULL, *load = NULL;
+    int nlv = 0, cursor = 1;
+    int64_t cap_lv = 0;
+    if (fill_min > 0 && n) {
+        height = calloc((size_t)n, 4);
+        int64_t work = 0;
+        for (int i = n - 1; i >= 0; i--) {
+            const Av1Op *o = &ops[i];
+            work += op_load(o);
+            if (cls[i] == 4) continue;      /* même niveau que sa prédiction, même bloc */
+            Map *m = &maps[o->plane];
+            int hh = height[i];             /* dépendances par numéro (AC de CFL, masques) */
+            if (o->kind != AV1_OP_CFL_AC) {
+                const int v = map_max(m, o->x, o->y, o->x + o->w, o->y + o->h);
+                if (v > hh) hh = v;
+            }
+            height[i] = hh;
+            if (hh + 1 > nlv) nlv = hh + 1;
+            switch (o->kind) {
+            case AV1_OP_INTRA:
+            case AV1_OP_CFL_PRED: {
+                Rect q[2];
+                const int nq = intra_reads(o, exact, q);
+                for (int k = 0; k < nq; k++) map_raise(m, q[k].x0, q[k].y0, q[k].x1, q[k].y1, hh + 1);
+                if (o->kind == AV1_OP_CFL_PRED && height[o->aux2] < hh + 1) height[o->aux2] = hh + 1;
+                break;
+            }
+            case AV1_OP_CFL_AC: {
+                const int vw = (o->w - 4 * o->a) << (o->flags & 1);
+                const int vh = (o->h - 4 * o->b) << ((o->flags >> 1) & 1);
+                map_raise(&maps[0], o->mode, o->angle, o->mode + vw, o->angle + vh, hh + 1);
+                break;
+            }
+            case AV1_OP_RESID:
+                map_raise(m, o->x, o->y, o->x + o->w, o->y + o->h, hh + 1);
+                break;
+            case AV1_OP_COMP:
+                if (o->mode == 2 && o->tile_w4 == 1 && o->aux2 >= 0 && height[o->aux2] < hh + 1) height[o->aux2] = hh + 1;
+                break;
+            default:
+                break;
+            }
+        }
+        for (int p = 0; p < 3; p++) memset(maps[p].v, 0, ((size_t)maps[p].cw * maps[p].ch + 1) * 2);
+        load = calloc((size_t)nlv + 2, 4);
+        cap_lv = work / nlv + work / nlv / 16;
+        if (cap_lv < fill_min) cap_lv = fill_min;
+    }
+    for (int i = 0; i < n; i++) {
+        const Av1Op *o = &ops[i];
+        if (cls[i] == 4) {
+            level[i] = level[partner[i]];
+            if (load) load[level[i]] += op_load(o);
+            continue;
+        }
         Map *m = &maps[o->plane];
         int rd = 0;
         switch (o->kind) {
         case AV1_OP_INTRA:
-        case AV1_OP_CFL_PRED:
-            if (o->flags & AV1_OPF_TOP)
-                rd = map_max(m, o->x - 1, o->y - 1, o->x + 2 * o->w, o->y);
-            if (o->flags & AV1_OPF_LEFT) {
-                int v = map_max(m, o->x - 1, o->y, o->x, o->y + 2 * o->h);
+        case AV1_OP_CFL_PRED: {
+            Rect q[2];
+            const int nq = intra_reads(o, exact, q);
+            for (int k = 0; k < nq; k++) {
+                const int v = map_max(m, q[k].x0, q[k].y0, q[k].x1, q[k].y1);
                 if (v > rd) rd = v;
             }
             if (o->kind == AV1_OP_CFL_PRED && level[o->aux2] > rd) rd = level[o->aux2];
             break;
+        }
         case AV1_OP_CFL_AC: {
             const int vw = (o->w - 4 * o->a) << (o->flags & 1);
             const int vh = (o->h - 4 * o->b) << ((o->flags >> 1) & 1);
@@ -570,11 +683,20 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         default:
             break;
         }
-        level[i] = rd + 1;
-        if (level[i] > maxl) maxl = level[i];
+        int lv = rd + 1;
+        if (load) {
+            if (cls[i]) {   /* MC, composées, résidus seuls : premier niveau pas encore plein */
+                while (cursor < nlv && load[cursor] >= cap_lv) cursor++;
+                if (cursor > lv && cursor <= nlv - height[i]) lv = cursor;
+            }
+            load[lv] += op_load(o);
+        }
+        level[i] = lv;
+        if (lv > maxl) maxl = lv;
         if (o->kind != AV1_OP_CFL_AC)
-            map_set(m, o->x, o->y, o->x + o->w, o->y + o->h, level[i]);
+            map_set(m, o->x, o->y, o->x + o->w, o->y + o->h, lv);
     }
+    free(height); free(load);
 
     if (getenv("AV1GPU_PLAN_DUMP")) {   /* diagnostic : niveau de chaque opération de la 1re trame, plan luma */
         static int dumped;
@@ -608,6 +730,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     for (int k = 0; k < nkeys; k++) start[k + 1] += start[k];
     uint32_t *fill = malloc((size_t)(nkeys + 1) * 4);
     memcpy(fill, start, (size_t)(nkeys + 1) * 4);
+    /* AV1GPU_REVERSE=1 (vérification) : ordre inverse dans chaque niveau ; une dépendance
+     * oubliée entre deux opérations d'un même niveau devient une erreur visible même sur
+     * un pilote qui exécute les workgroups dans l'ordre */
+    static int reverse = -1;
+    if (reverse < 0) reverse = getenv("AV1GPU_REVERSE") != NULL;
+    if (reverse) for (int k = 0; k < nkeys; k++) fill[k] = start[k + 1] - 1;
 
     /* taille de la réserve : palette et indices, la plus haute position utilisée */
     size_t pool_need = fr->n_op_pool > 4 ? fr->n_op_pool : 4;
@@ -720,7 +848,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     uint32_t ext_end = 0;   /* e[] n'est envoyé que jusqu'à la dernière opération qui en a */
     for (int i = 0; i < n; i++) {
         const Av1Op *s = &ops[i];
-        const uint32_t pos = fill[NCLS * level[i] + cls[i]]++;
+        const uint32_t pos = fill[NCLS * level[i] + cls[i]];
+        fill[NCLS * level[i] + cls[i]] += reverse ? -1u : 1u;
         int32_t *d = sorted + (size_t)pos * 16;
         memcpy(d, s, 64);
         if (r->fuse && cls[i] == 0) d[15] = -1;   /* résidu joint : aucun pour l'instant */
@@ -905,9 +1034,10 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             if (!iwg && !fwg) continue;
             int first_in_level = 1;
             for (int pass = 0; pass < 2; pass++) {
-                const uint32_t twg = pass == 0 ? iwg : fwg;
+                /* remplissage : la chaîne critique (fusionné) part avant l'inter ajouté au niveau */
+                const int inter = (fill_min > 0) != (reverse > 0) ? pass == 1 : pass == 0;
+                const uint32_t twg = inter ? iwg : fwg;
                 if (!twg) continue;
-                const int inter = pass == 0;
                 const uint32_t gx = twg < 65535 ? twg : 65535, gy = (twg + gx - 1) / gx;
                 pcs[ns] = (PC){ { bdmax, r->poff[0], r->poff[1], r->poff[2], r->pst[0], r->pst[1], r->pst[2],
                                   fr->coef_bytes == 2, fr->coef_compact,
