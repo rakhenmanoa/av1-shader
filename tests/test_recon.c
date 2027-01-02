@@ -324,24 +324,28 @@ static QItem *cons_item;
 static long n_indep, n_nonref, n_seen;   /* élément en cours côté consommateur (coefficients sans copie) */
 static void flush_pending(Ctx *c);
 
+/* met en file l'affichage d'une image rendue par dav1d */
+static void push_picture(const Dav1dPicture *pic)
+{
+    pthread_mutex_lock(&prod_mtx);
+    QItem *it = q_reserve();
+    it->end = 0;
+    it->pres = 1;
+    it->pkey = pic->data[0];
+    it->pw = pic->p.w; it->ph = pic->p.h;
+    it->plyt = pic->p.layout; it->phb = pic->p.bpc > 8;
+    it->pfg = pic->frame_hdr->film_grain.data;
+    it->pid = pic->seq_hdr->mtrx == DAV1D_MC_IDENTITY;
+    q_push();
+    pthread_mutex_unlock(&prod_mtx);
+}
+
 /* images rendues par dav1d, dans l'ordre d'affichage */
 static void got_pictures(Dav1dContext *d)
 {
     Dav1dPicture pic = { 0 };
     while (dav1d_get_picture(d, &pic) == 0) {
-        if (disp_order) {
-            pthread_mutex_lock(&prod_mtx);
-            QItem *it = q_reserve();
-            it->end = 0;
-            it->pres = 1;
-            it->pkey = pic.data[0];
-            it->pw = pic.p.w; it->ph = pic.p.h;
-            it->plyt = pic.p.layout; it->phb = pic.p.bpc > 8;
-            it->pfg = pic.frame_hdr->film_grain.data;
-            it->pid = pic.seq_hdr->mtrx == DAV1D_MC_IDENTITY;
-            q_push();
-            pthread_mutex_unlock(&prod_mtx);
-        }
+        if (disp_order) push_picture(&pic);
         dav1d_picture_unref(&pic);
     }
 }
@@ -578,14 +582,7 @@ static int run(Ctx *c, const char *path)
         int rr;
         while ((rr = dav1d_get_picture(d, &pic)) == 0 || rr == DAV1D_ERR(EAGAIN)) {
             if (rr == 0) {
-                if (disp_order) {
-                    pthread_mutex_lock(&prod_mtx);
-                    QItem *it = q_reserve();
-                    it->end = 0; it->pres = 1; it->pkey = pic.data[0];
-                    it->pw = pic.p.w; it->ph = pic.p.h; it->plyt = pic.p.layout; it->phb = pic.p.bpc > 8;
-                    q_push();
-                    pthread_mutex_unlock(&prod_mtx);
-                }
+                if (disp_order) push_picture(&pic);
                 dav1d_picture_unref(&pic);
             } else break;
         }
