@@ -398,6 +398,17 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     Ctx *c = opaque;
     const double t_cb0 = tnow();
     if (T_last_end > 0) T_idle += t_cb0 - T_last_end;
+    /* AV1GPU_GAPS : trames qui ont attendu dav1d, ou dont la précédente a occupé ce fil, plus de 2 ms */
+    static int gaps = -1;
+    static double t_prev;
+    if (gaps < 0) gaps = getenv("AV1GPU_GAPS") != NULL;
+    if (gaps) {
+        const double at = T_last_end > 0 ? t_cb0 - T_last_end : t_cb0 - T_wall0;
+        if (at > 2) fprintf(stderr, "attente de dav1d : trame %ld, %.1f ms (à %.0f ms)\n", c->frames, at, t_cb0 - T_wall0);
+        if (t_prev > 0 && T_last_end - t_prev > 2 * 2) fprintf(stderr, "fil GPU occupé : trame %ld, %.1f ms (planification %.1f)\n",
+                                                       c->frames - 1, T_last_end - t_prev, av1_recon_stats(c->rec)->plan_us / 1000);
+        t_prev = t_cb0;
+    }
     c->frames++;
     c->pair_err = fr->n_pair_err;
     if (getenv("AV1GPU_DEBUG_REFS")) fprintf(stderr, "on_frame #%ld cur=%p has_cap=%d n_ops=%d unsup=%d intrabc=%d refs=%d\n", (long)(c->frames - 1), fr->cur_key, fr->has_capture, fr->n_ops, (int)fr->n_unsup, fr->intrabc, (int)fr->n_refs);

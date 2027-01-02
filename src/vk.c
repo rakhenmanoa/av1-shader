@@ -403,6 +403,11 @@ static void prof_read(VkCtx *ctx, int s)
         prof.down_us += (double)(be[1] - ts[n - 1]) * k;
         static uint64_t last_end;
         if (last_end && be[0] > last_end) prof.gap_us += (double)(be[0] - last_end) * k;
+ {   /* AV1GPU_GAPS=µs : temps morts du GPU plus longs que ce seuil, avec le rang de la trame */
+     static double lim = -1;
+     if (lim < 0) { const char *e = getenv("AV1GPU_GAPS"); lim = e ? atof(e) : 0; }
+     if (lim > 0 && ((double)(be[0] - last_end) * k) > lim) fprintf(stderr, "temps mort : trame %ld, %.0f µs\n", prof.frames, (double)((double)(be[0] - last_end) * k));
+ }
         last_end = be[1];
     }
     for (int i = 1; i < n; i++) {
