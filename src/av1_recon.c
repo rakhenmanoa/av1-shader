@@ -705,12 +705,12 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     r->split_inter = !getenv("AV1GPU_NOSPLIT");
     const int join = r->fuse && !getenv("AV1GPU_NOJOIN");
     /* AV1GPU_EDGES=0 : bords intra supposés complets (ancien calcul) ;
-     * AV1GPU_FILL : 0 = au plus tôt, n > 1 = charge minimale par niveau (défaut selon le GPU) */
+     * AV1GPU_FILL : 0 = au plus tôt (défaut), n > 1 = charge minimale par niveau */
     static int exact = -1, fill_min = -1;
     if (exact < 0) { const char *e = getenv("AV1GPU_EDGES"); exact = !e || atoi(e); }
     if (fill_min < 0) {
         const char *e = getenv("AV1GPU_FILL");
-        fill_min = e ? atoi(e) : vk->use_staging ? 65536 : 0;
+        fill_min = e ? atoi(e) : 0;     /* mesuré plus lent sur RTX 2060 : 12 à 16 % en 1080p, 8 à 13 % en 4K */
     }
     int maxl = 0;
     Dep *dep = malloc((size_t)(n + 1) * sizeof(Dep));
