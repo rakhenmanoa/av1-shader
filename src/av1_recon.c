@@ -446,7 +446,7 @@ typedef struct Dep {
     uint8_t plane, nq, rplane;   /* plan écrit, nombre de zones lues, plan lu */
     uint8_t wr;                  /* écrit dans l'image (pas CFL_AC) */
     int32_t aux;                 /* opération dont elle dépend par numéro, ou -1 */
-    Cells w, q[2];               /* zone écrite, zones lues */
+    Cells w, q[3];               /* zone écrite, zones lues */
 } Dep;
 
 static Dep op_dep(const Av1Op *o, const Map maps[3], int exact)
@@ -461,6 +461,7 @@ static Dep op_dep(const Av1Op *o, const Map maps[3], int exact)
         d.nq = (uint8_t)intra_reads(o, exact, q);
         for (int k = 0; k < d.nq; k++) d.q[k] = cells(m, q[k].x0, q[k].y0, q[k].x1, q[k].y1);
         if (o->kind == AV1_OP_CFL_PRED) d.aux = o->aux2;
+        else if (o->aux1) d.q[d.nq++] = d.w;     /* inter-intra : se mélange à la prédiction inter */
         break;
     }
     case AV1_OP_CFL_AC: {
@@ -477,6 +478,8 @@ static Dep op_dep(const Av1Op *o, const Map maps[3], int exact)
         if (o->tile_w4 < 0) {    /* IntraBC */
             const Rect q = ibc_read(o);
             d.nq = 1; d.q[0] = cells(m, q.x0, q.y0, q.x1, q.y1);
+        } else if (o->aux2) {    /* OBMC : se mélange à ce qui est déjà dans l'image */
+            d.nq = 1; d.q[0] = d.w;
         }
         break;
     case AV1_OP_COMP:
@@ -866,7 +869,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             Av1Op *dd = (Av1Op *)d;   /* champs < 64 octets seulement */
             dd->tile_w4 = s->tile_w4 < 0 ? r->poff[s->plane] : (int32_t)refoff[s->tile_w4][s->plane];
             dd->tile_h4 = s->tile_w4 < 0 ? r->pst[s->plane] : refw[s->tile_w4][s->plane];
-            if (s->mode == 10) { memcpy(ext + (size_t)pos * 16, s->e, 16); if (pos + 1 > ext_end) ext_end = pos + 1; }
+            if (s->mode >= 10) { memcpy(ext + (size_t)pos * 16, s->e, 16); if (pos + 1 > ext_end) ext_end = pos + 1; }
         } else if (s->kind == AV1_OP_COMP) {
             if (pos + 1 > ext_end) ext_end = pos + 1;
             int32_t *x = ext + (size_t)pos * 16;

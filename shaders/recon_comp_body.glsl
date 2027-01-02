@@ -105,6 +105,43 @@ int prep_px(int o, int k, int x, int y, int ib, int bias)
     int e = (o / 16) * 16 + k * 8;   // e[] de l'opération o (même indice dans Ext)
     g_ro = extv[e]; g_cw = extv[e + 1]; g_ch = extv[e + 2]; g_sx = extv[e + 3]; g_sy = extv[e + 4];
     int mx = extv[e + 5], my = extv[e + 6], f2d = extv[e + 7];
+    if (f2d == 10) {
+        // warp composé (warp_affine_8x8t_c) : 8 entiers par bloc 8x8 dans pool[mx ..] :
+        // mx, my, x source, y source, puis les 4 coefficients
+        const int b = mx + ((y >> 3) * (g_bw >> 3) + (x >> 3)) * 8;
+        const int lx = x & 7, ly = y & 7;
+        g_sx = pool[b + 2]; g_sy = pool[b + 3];
+        const int fy = 64 + ((pool[b + 1] + ly * pool[b + 7] + lx * pool[b + 6] + 512) >> 10);
+        int s = 0;
+        for (int j = 0; j < 8; j++) {
+            const int r = ly + j;
+            const int fx = 64 + ((pool[b] + r * pool[b + 5] + lx * pool[b + 4] + 512) >> 10);
+            int m = 0;
+            for (int t = 0; t < 8; t++) m += WARP[fx * 8 + t] * S(lx + t - 3, r - 3);
+            s += WARP[fy * 8 + j] * rnd_sh(m, 7 - ib);
+        }
+        return rnd_sh(s, 7) - bias;
+    }
+    if (f2d >= 32) {
+        // référence d'une autre taille (prep_8tap_scaled_c / prep_bilin_scaled_c) :
+        // pas horizontal et vertical dans les bits 6.. et 18..
+        const int px = mx + x * ((f2d >> 6) & 4095), py = my + y * (f2d >> 18);
+        const int fx = (px & 1023) >> 6, fy = (py & 1023) >> 6, ix = px >> 10, iy = py >> 10;
+        f2d &= 31;
+        if (f2d == 9) {
+            const int a0 = S(ix, iy), a1 = S(ix, iy + 1);
+            const int m0 = rnd_sh(16 * a0 + fx * (S(ix + 1, iy) - a0), 4 - ib);
+            const int m1 = rnd_sh(16 * a1 + fx * (S(ix + 1, iy + 1) - a1), 4 - ib);
+            return rnd_sh(16 * m0 + fy * (m1 - m0), 4) - bias;
+        }
+        const int hb = fx != 0 ? filter_base(F2D_H[f2d], fx, g_bw > 4 ? 0 : 1) : 0;
+        if (fy == 0) return (fx != 0 ? hfilt(ix, iy, hb, 6 - ib) : S(ix, iy) << ib) - bias;
+        const int vb = filter_base(F2D_V[f2d], fy, g_bh > 4 ? 0 : 1);
+        int s = 0;
+        for (int j = 0; j < 8; j++)
+            s += SUBPEL[vb + j] * (fx != 0 ? hfilt(ix, iy + j - 3, hb, 6 - ib) : S(ix, iy + j - 3) << ib);
+        return rnd_sh(s, 6) - bias;
+    }
     if (f2d == 9) {
         if (mx != 0) {
             if (my != 0) {
@@ -144,7 +181,7 @@ void prep_rows(int o, int k, int yc, int rc, int w, int out_off, int tmp_off, in
     int e = (o / 16) * 16 + k * 8;
     int mx = extv[e + 5], my = extv[e + 6], f2d = extv[e + 7];
     const int lw = findLSB(w);   // w : puissance de 2
-    if (f2d != 9 && mx != 0 && my != 0) {
+    if (f2d < 9 && mx != 0 && my != 0) {
         g_ro = extv[e]; g_cw = extv[e + 1]; g_ch = extv[e + 2]; g_sx = extv[e + 3]; g_sy = extv[e + 4];
         int hb = filter_base(F2D_H[f2d], mx, g_bw > 4 ? 0 : 1);
         int vb = filter_base(F2D_V[f2d], my, g_bh > 4 ? 0 : 1);

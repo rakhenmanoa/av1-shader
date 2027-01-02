@@ -55,6 +55,16 @@ int g_ac;                  // AC de CFL
 int g_pal, g_pidx;         // palette : couleurs et indices dans pool[]
 int g_ysrc, g_ystride;     // CFL : luma
 
+// Inter-intra : la prédiction intra est mélangée à la prédiction inter déjà dans l'image,
+// poids (0..64) dans pool[g_ii ..] ; g_ii < 0 : prédiction intra ordinaire
+int g_ii = -1, g_iw;
+int ii_mix(int x, int y, int v)
+{
+    if (g_ii < 0) return v;
+    const int m = pool[g_ii + y * g_iw + x];
+    return (int(uint(pix[g_dst + y * g_stride + x])) * (64 - m) + v * m + 32) >> 6;
+}
+
 #ifdef PRED_PAR
 // Prédiction suivie d'un résidu joint (même workgroup) : gardée dans T[PR_BASE..]
 // (blocs de 1024 pixels au plus) au lieu d'être écrite puis relue dans l'image ;
@@ -64,6 +74,7 @@ bool g_pr;
 int g_pw;
 void ipred_put(int x, int y, int v)
 {
+    v = ii_mix(x, y, v);
     if (g_pr) T_(PR_BASE + y * g_pw + x) = v;
     else {
 #ifdef FZ_TRACE
@@ -79,7 +90,7 @@ int ipred_get(int x, int y)
 #define IPRED_PUT(x, y, v)  ipred_put(x, y, v)
 #define IPRED_GET(x, y)     ipred_get(x, y)
 #else
-#define IPRED_PUT(x, y, v)  pix[g_dst + (y) * g_stride + (x)] = uint16_t( uint(v))
+#define IPRED_PUT(x, y, v)  pix[g_dst + (y) * g_stride + (x)] = uint16_t(uint(ii_mix(x, y, int(v))))
 #define IPRED_GET(x, y)     int(uint(pix[g_dst + (y) * g_stride + (x)]))
 #endif
 #define PAL_COLOR(i)        pool[g_pal + (i)]
@@ -240,6 +251,8 @@ void main()
     g_dst = po + y * st + x;
     g_stride = st;
 
+    g_ii = kind == 0 ? aux1 - 1 : -1;
+    g_iw = w;
     if (kind == 0) {
         build_edges(mode, g_dst, st, x >> 2, y >> 2, tw4, th4, flags, w >> 2, h >> 2);
 #ifdef FZ_TRACE

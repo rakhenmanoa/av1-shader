@@ -82,6 +82,16 @@ int S(int x, int y)
 #endif
 int clip_px(int v) { return clamp(v, 0, pc.bitdepth_max); }
 
+#ifndef PIX_RD
+#define PIX_RD(i) int(uint(pix[i]))
+#endif
+// poids de l'OBMC (dav1d_obmc_masks), rangés par taille : [n .. 2n-1] pour n = 2, 4, 8, 16, 32
+TCONST int OBMC[64] = int[](
+     0,  0, 19,  0, 25, 14,  5,  0, 28, 22, 16, 11,  7,  3,  0,  0,
+    30, 27, 24, 21, 18, 15, 12, 10,  8,  6,  4,  3,  0,  0,  0,  0,
+    31, 29, 28, 26, 24, 23, 21, 20, 19, 17, 16, 14, 13, 12, 11,  9,
+     8,  7,  6,  5,  4,  4,  3,  2,  0,  0,  0,  0,  0,  0,  0,  0);
+
 // type de filtre horizontal / vertical selon l'énumération FILTER_2D de dav1d
 TCONST int F2D_H[9] = int[](0, 0, 0, 2, 2, 2, 1, 1, 1);
 TCONST int F2D_V[9] = int[](0, 1, 2, 0, 1, 2, 0, 1, 2);
@@ -159,7 +169,15 @@ void main()
     int dst = po + y0 * st + x0;
     // les largeurs sont des puissances de 2 : décalages et masques au lieu de divisions
     const int lw = findLSB(w);
-    g_fast = f2d != 10 && g_sx >= 3 && g_sy >= 3 && g_sx + w + 4 <= g_cw && g_sy + h + 4 <= g_ch;
+    // cas rares, traités seulement par la boucle générique de la fin :
+    //   ob : OBMC, mélange avec l'image (taille du poids | 256 si horizontal, côté gauche)
+    //   sc : référence d'une autre taille (pas dx, dy dans e[0..1], en 1/1024 de pixel)
+    const int ob = opv[o + 15];
+    const bool sc = f2d >= 16;
+    int sdx = 0, sdy = 0;
+    if (sc) { f2d -= 16; sdx = extv[o]; sdy = extv[o + 1]; }
+    const bool plain = ob == 0 && !sc;
+    g_fast = f2d != 10 && !sc && g_sx >= 3 && g_sy >= 3 && g_sx + w + 4 <= g_cw && g_sy + h + 4 <= g_ch;
 
     int ib = pc.bitdepth_max == 4095 ? 2 : 4;
     if (f2d == 10) {
@@ -190,7 +208,7 @@ void main()
     }
     int irnd = 32 + ((1 << (6 - ib)) >> 1);
 
-    if (f2d != 9 && mx != 0 && my != 0) {
+    if (plain && f2d != 9 && mx != 0 && my != 0) {
         // 2D : bandes de lignes ; passe horizontale dans T, puis verticale
         int hb = filter_base(F2D_H[f2d], mx, w > 4 ? 0 : 1);
         int vb = filter_base(F2D_V[f2d], my, h > 4 ? 0 : 1);
@@ -240,7 +258,7 @@ void main()
         return;
     }
 
-    if (f2d != 9 && mx != 0 && my == 0 && w >= 4 && use4(w * h)) {
+    if (plain && f2d != 9 && mx != 0 && my == 0 && w >= 4 && use4(w * h)) {
         // filtrage horizontal seul : 4 pixels consécutifs par invocation
         const int hb = filter_base(F2D_H[f2d], mx, w > 4 ? 0 : 1);
         int f[8];
@@ -258,7 +276,7 @@ void main()
         }
         return;
     }
-    if (f2d != 9 && mx == 0 && my != 0 && (h & 3) == 0 && use4(w * h)) {
+    if (plain && f2d != 9 && mx == 0 && my != 0 && (h & 3) == 0 && use4(w * h)) {
         // filtrage vertical seul : 4 lignes consécutives par invocation
         const int vb = filter_base(F2D_V[f2d], my, h > 4 ? 0 : 1);
         int f[8];
@@ -280,7 +298,29 @@ void main()
     for (int i = int(gl_LocalInvocationID.x); i < w * h; i += 64) {
         int x = i & (w - 1), y = i >> lw;
         int v;
-        if (f2d == 9) {
+        if (sc) {
+            // put_8tap_scaled_c / put_bilin_scaled_c : phase propre à chaque pixel
+            const int px = mx + x * sdx, py = my + y * sdy;
+            const int fx = (px & 1023) >> 6, fy = (py & 1023) >> 6, ix = px >> 10, iy = py >> 10;
+            if (f2d == 9) {
+                const int a0 = S(ix, iy), a1 = S(ix, iy + 1);
+                const int m0 = (16 * a0 + fx * (S(ix + 1, iy) - a0) + ((1 << (4 - ib)) >> 1)) >> (4 - ib);
+                const int m1 = (16 * a1 + fx * (S(ix + 1, iy + 1) - a1) + ((1 << (4 - ib)) >> 1)) >> (4 - ib);
+                v = clip_px((16 * m0 + fy * (m1 - m0) + ((1 << (4 + ib)) >> 1)) >> (4 + ib));
+            } else {
+                const int hb = fx != 0 ? filter_base(F2D_H[f2d], fx, w > 4 ? 0 : 1) : 0;
+                if (fy != 0) {
+                    const int vb = filter_base(F2D_V[f2d], fy, h > 4 ? 0 : 1);
+                    int s = 0;
+                    for (int j = 0; j < 8; j++)
+                        s += SUBPEL[vb + j] * (fx != 0 ? hfilt(ix, iy + j - 3, hb, 6 - ib) : S(ix, iy + j - 3) << ib);
+                    v = clip_px((s + ((1 << (6 + ib)) >> 1)) >> (6 + ib));
+                } else {
+                    const int m0 = fx != 0 ? hfilt(ix, iy, hb, 6 - ib) : S(ix, iy) << ib;
+                    v = clip_px((m0 + ((1 << ib) >> 1)) >> ib);
+                }
+            }
+        } else if (f2d == 9) {
             // bilinéaire
             if (mx != 0) {
                 if (my != 0) {
@@ -317,6 +357,10 @@ void main()
             } else {
                 v = S(x, y);
             }
+        }
+        if (ob != 0) {
+            const int m = OBMC[(ob & 255) + ((ob & 256) != 0 ? x : y)];
+            v = (PIX_RD(dst + y * st + x) * (64 - m) + v * m + 32) >> 6;
         }
         { TRCW(dst + y * st + x, int(v), 3u); PIX_WR(dst + y * st + x, v); }
     }

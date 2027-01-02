@@ -117,6 +117,12 @@ typedef struct Bridge {
     /* prédiction composée : sources « prep » en attente (par pointeur de tampon), masque calculé */
     struct { const void *ptr; int valid, id, pl, sx, sy, cw, ch, mx, my, f2d, w, h; } pend_mct[4];
     int n_pend_mct;
+    /* OBMC : compensation vers un tampon de travail, en attente de blend_h / blend_v */
+    Av1Op ob; const void *ob_ptr;
+    /* inter-intra : prédiction intra vers un tampon, en attente de blend */
+    Av1Op ii; Pend ii_pend; const void *ii_ptr;
+    /* warp composé en cours : blocs 8x8 successifs d'une même source */
+    const int16_t *wt_base; int wt_n, wt_nx;
     const void *seg_ptr;
     int seg_off, seg_op;
     size_t mask_n;
@@ -144,10 +150,6 @@ static __thread int g_br_gen;
 /* causes des fonctions non gérées (voir Av1P1Frame.unsup_kind) */
 enum { UK_OTHER, UK_BLEND, UK_BLEND_DIR, UK_WARP, UK_SCALED, UK_INTRA_BUF, UK_COUNT };
 static void unsup(int k) { g_br->n_unsup++; g_br->unsup_kind[k]++; }
-static void walk_unsup_blend(void) { unsup(UK_BLEND); }
-static void walk_unsup_blend_dir(void) { unsup(UK_BLEND_DIR); }
-static void walk_unsup_warp(void) { unsup(UK_WARP); }
-static void walk_unsup_scaled(void) { unsup(UK_SCALED); }
 
 int av1p1_tx_w(int tx) { return dav1d_txfm_dimensions[tx].w * 4; }
 int av1p1_tx_h(int tx) { return dav1d_txfm_dimensions[tx].h * 4; }
@@ -266,8 +268,12 @@ static void walk_intra(int m, void *dst, int w, int h, int angle, int mw, int mh
     Bridge *br = g_br;
     Av1Op *o = new_op(br, AV1_OP_INTRA);
     int pl, x, y;
-    if (!locate(br->cur_f, dst, &pl, &x, &y)) {   /* prédiction dans un tampon (inter-intra) */
-        br->n_ops--; unsup(UK_INTRA_BUF); br->pend.valid = 0;
+    if (!locate(br->cur_f, dst, &pl, &x, &y)) {   /* inter-intra : suite dans walk_blend */
+        br->n_ops--;
+        br->ii = (Av1Op){ .kind = AV1_OP_INTRA, .w = w, .h = h, .mode = m, .angle = angle, .a = mw, .b = mh };
+        br->ii_pend = br->pend;
+        br->ii_ptr = dst;
+        br->pend.valid = 0;
         return;
     }
     o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
@@ -438,19 +444,60 @@ static int resolve_src(Bridge *br, const void *src, SrcDesc *d)
     return 1;
 }
 
-static void walk_mc(int f2d, void *dst, const void *src, int w, int h, int mx, int my)
+/* dx, dy : pas en 1/1024 de pixel si la référence a une autre taille, 0 sinon */
+static void walk_mc(int f2d, void *dst, const void *src, int w, int h, int mx, int my, int dx, int dy)
 {
     Bridge *br = g_br;
     int pl, x, y;
     SrcDesc d;
-    if (!locate(br->cur_f, dst, &pl, &x, &y)) { br->n_unsup++; return; }   /* OBMC... */
-    if (!resolve_src(br, src, &d)) { br->n_unsup++; return; }
-    Av1Op *o = new_op(br, AV1_OP_MC);
+    const int direct = locate(br->cur_f, dst, &pl, &x, &y);
+    if (!resolve_src(br, src, &d)) { br->ob_ptr = NULL; unsup(UK_OTHER); return; }
+    Av1Op *o = direct ? new_op(br, AV1_OP_MC) : &br->ob;
+    if (!direct) {      /* tampon de travail : OBMC, suite dans walk_blend_dir */
+        memset(o, 0, sizeof(*o));
+        o->kind = AV1_OP_MC;
+        br->ob_ptr = dst;
+        pl = d.pl;
+    }
+    if (dx) { f2d += 16; o->e[0] = dx; o->e[1] = dy; }
     o->plane = pl; o->x = x; o->y = y; o->w = w; o->h = h;
     o->mode = f2d; o->angle = mx; o->a = my;
     o->b = d.sx; o->flags = d.sy;
     o->tile_w4 = d.id;         /* numéro de référence ; remplacé par la position dans le tampon */
     o->aux0 = d.cw; o->aux1 = d.ch;
+}
+
+/* OBMC : mélange du tampon avec l'image ; dir 0 = voisin du haut (poids par ligne), 1 = gauche */
+static void walk_blend_dir(void *dst, const void *tmp, int w, int h, int dir)
+{
+    Bridge *br = g_br;
+    int pl, x, y;
+    if (br->ob_ptr != tmp || !locate(br->cur_f, dst, &pl, &x, &y) || pl != br->ob.plane) { unsup(UK_BLEND_DIR); return; }
+    br->ob_ptr = NULL;
+    Av1Op *o = new_op(br, AV1_OP_MC);
+    *o = br->ob;
+    o->x = x; o->y = y;
+    o->aux2 = dir ? w | 256 : h;
+}
+static void walk_blend_v(void *dst, ptrdiff_t ds, const void *tmp, int w, int h) { (void)ds; walk_blend_dir(dst, tmp, w, h, 1); }
+static void walk_blend_h(void *dst, ptrdiff_t ds, const void *tmp, int w, int h) { (void)ds; walk_blend_dir(dst, tmp, w, h, 0); }
+
+/* inter-intra : la prédiction intra en attente devient une opération qui se mélange à l'image */
+static void walk_blend(void *dst, ptrdiff_t ds, const void *tmp, int w, int h, const uint8_t *mask)
+{
+    (void)ds;
+    Bridge *br = g_br;
+    int pl, x, y;
+    if (br->ii_ptr != tmp || !locate(br->cur_f, dst, &pl, &x, &y) || w != br->ii.w || h != br->ii.h) { unsup(UK_BLEND); return; }
+    br->ii_ptr = NULL;
+    const uint32_t po = opool_alloc(br, (size_t)w * h);
+    for (int i = 0; i < w * h; i++) br->opool[po + i] = mask[i];
+    Av1Op *o = new_op(br, AV1_OP_INTRA);
+    *o = br->ii;
+    o->plane = pl; o->x = x; o->y = y;
+    o->aux1 = (int32_t)po + 1;
+    br->pend = br->ii_pend;
+    fill_edge(br, o, x, y);
 }
 
 /* warp8x8 : bloc 8x8 ; mode 10, abcd dans e[0..3] ; la source désigne le pixel (dx, dy) */
@@ -685,11 +732,12 @@ LR_SGR_FN(walk_lr_sgrmix, 2)
 
 /* ---- prédiction composée : sources « prep » puis combinaison ---------------- */
 
-static void walk_mct(int f2d, void *tmp, const void *src, int w, int h, int mx, int my)
+static void walk_mct(int f2d, void *tmp, const void *src, int w, int h, int mx, int my, int dx, int dy)
 {
     Bridge *br = g_br;
     SrcDesc d;
     if (!resolve_src(br, src, &d)) { br->n_unsup++; return; }
+    if (dx) f2d |= 32 | dx << 6 | dy << 18;
     int k = -1;
     for (int i = 0; i < br->n_pend_mct; i++) if (br->pend_mct[i].ptr == tmp) k = i;
     if (k < 0) {
@@ -702,6 +750,27 @@ static void walk_mct(int f2d, void *tmp, const void *src, int w, int h, int mx, 
     br->pend_mct[k].mx = mx; br->pend_mct[k].my = my; br->pend_mct[k].f2d = f2d;
     br->pend_mct[k].w = w; br->pend_mct[k].h = h;
     br->pend_mct[k].valid = 1;
+}
+
+/* source « prep » warpée : un appel par bloc 8x8, lignes de ts échantillons (= largeur du bloc) */
+static void walk_warp8x8t(int16_t *tmp, ptrdiff_t ts, const void *src, ptrdiff_t ss,
+                          const int16_t *abcd, int mx, int my, int bdmax)
+{
+    (void)ss; (void)bdmax;
+    Bridge *br = g_br;
+    const int16_t *next = br->wt_base && br->wt_n ?
+        br->wt_base + (br->wt_n % br->wt_nx) * 8 + (ptrdiff_t)(br->wt_n / br->wt_nx) * 8 * ts : NULL;
+    SrcDesc d;
+    if (!resolve_src(br, src, &d)) { unsup(UK_WARP); return; }
+    const uint32_t po = opool_alloc(br, 8);
+    if (tmp != next || br->wt_nx != (int)(ts >> 3) || next - br->wt_base >= 128 * 128) {   /* nouvelle source */
+        walk_mct(10, tmp, src, (int)ts, 0, (int)po, 0, 0, 0);
+        br->wt_base = tmp; br->wt_nx = (int)(ts >> 3); br->wt_n = 0;
+    }
+    br->wt_n++;
+    int32_t *p = (int32_t *)&br->opool[po];
+    p[0] = mx; p[1] = my; p[2] = d.sx; p[3] = d.sy;
+    for (int i = 0; i < 4; i++) p[4 + i] = abcd[i];
 }
 
 static int find_mct(Bridge *br, const void *p)
@@ -777,7 +846,9 @@ static void walk_wmask(int ss, void *dst, const void *t1, const void *t2, int w,
 }
 
 #define WALK_MCT(k) static void walk_mct_##k(void *t, const void *s, ptrdiff_t ss, int w, int h, \
-    int mx, int my, int b) { walk_mct(k, t, s, w, h, mx, my); }
+    int mx, int my, int b) { walk_mct(k, t, s, w, h, mx, my, 0, 0); } \
+static void walk_mcts_##k(void *t, const void *s, ptrdiff_t ss, int w, int h, \
+    int mx, int my, int dx, int dy, int b) { walk_mct(k, t, s, w, h, mx, my, dx, dy); }
 WALK_MCT(0) WALK_MCT(1) WALK_MCT(2) WALK_MCT(3) WALK_MCT(4) WALK_MCT(5) WALK_MCT(6) WALK_MCT(7) WALK_MCT(8) WALK_MCT(9)
 static void walk_avg_fn(void *d, ptrdiff_t ds, const void *t1, const void *t2, int w, int h, int b)
 { walk_avg(d, t1, t2, w, h); }
@@ -792,7 +863,9 @@ static void walk_mask_fn(void *d, ptrdiff_t ds, const void *t1, const void *t2, 
 WALK_WMASK(0) WALK_WMASK(1) WALK_WMASK(2)
 
 #define WALK_MC(k) static void walk_mc_##k(void *d, ptrdiff_t ds, const void *s, ptrdiff_t ss, \
-    int w, int h, int mx, int my, int b) { walk_mc(k, d, s, w, h, mx, my); }
+    int w, int h, int mx, int my, int b) { walk_mc(k, d, s, w, h, mx, my, 0, 0); } \
+static void walk_mcs_##k(void *d, ptrdiff_t ds, const void *s, ptrdiff_t ss, \
+    int w, int h, int mx, int my, int dx, int dy, int b) { walk_mc(k, d, s, w, h, mx, my, dx, dy); }
 WALK_MC(0) WALK_MC(1) WALK_MC(2) WALK_MC(3) WALK_MC(4) WALK_MC(5) WALK_MC(6) WALK_MC(7) WALK_MC(8) WALK_MC(9)
 
 #define WALK_INTRA(m) static void walk_intra_##m(void *d, ptrdiff_t s, const void *t, int w, \
@@ -1079,23 +1152,25 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
         (void (*)(void))walk_mct_3, (void (*)(void))walk_mct_4, (void (*)(void))walk_mct_5,
         (void (*)(void))walk_mct_6, (void (*)(void))walk_mct_7, (void (*)(void))walk_mct_8,
         (void (*)(void))walk_mct_9 };
+    static void (*const WMS[10])(void) = { (void (*)(void))walk_mcs_0, (void (*)(void))walk_mcs_1, (void (*)(void))walk_mcs_2, (void (*)(void))walk_mcs_3, (void (*)(void))walk_mcs_4, (void (*)(void))walk_mcs_5, (void (*)(void))walk_mcs_6, (void (*)(void))walk_mcs_7, (void (*)(void))walk_mcs_8, (void (*)(void))walk_mcs_9 };
+    static void (*const WMTS[10])(void) = { (void (*)(void))walk_mcts_0, (void (*)(void))walk_mcts_1, (void (*)(void))walk_mcts_2, (void (*)(void))walk_mcts_3, (void (*)(void))walk_mcts_4, (void (*)(void))walk_mcts_5, (void (*)(void))walk_mcts_6, (void (*)(void))walk_mcts_7, (void (*)(void))walk_mcts_8, (void (*)(void))walk_mcts_9 };
     static void (*const WW[3])(void) = {
         (void (*)(void))walk_wmask_0, (void (*)(void))walk_wmask_1, (void (*)(void))walk_wmask_2 };
     for (int i = 0; i < N_2D_FILTERS; i++) {
         SETFN(w->mc.mc[i], WM[i]);
-        SETFN(w->mc.mc_scaled[i], walk_unsup_scaled);
+        SETFN(w->mc.mc_scaled[i], WMS[i]);
         SETFN(w->mc.mct[i], WMT[i]);
-        SETFN(w->mc.mct_scaled[i], walk_unsup_scaled);
+        SETFN(w->mc.mct_scaled[i], WMTS[i]);
     }
     SETFN(w->mc.avg, walk_avg_fn);
     SETFN(w->mc.w_avg, walk_wavg_fn);
     SETFN(w->mc.mask, walk_mask_fn);
     for (int i = 0; i < 3; i++) SETFN(w->mc.w_mask[i], WW[i]);
-    SETFN(w->mc.blend, walk_unsup_blend);
-    SETFN(w->mc.blend_v, walk_unsup_blend_dir);
-    SETFN(w->mc.blend_h, walk_unsup_blend_dir);
+    SETFN(w->mc.blend, walk_blend);
+    SETFN(w->mc.blend_v, walk_blend_v);
+    SETFN(w->mc.blend_h, walk_blend_h);
     SETFN(w->mc.warp8x8, walk_warp8x8);
-    SETFN(w->mc.warp8x8t, walk_unsup_warp);
+    SETFN(w->mc.warp8x8t, walk_warp8x8t);
     SETFN(w->mc.emu_edge, walk_emu);
     SETFN(w->lr.wiener[0], walk_lr_wiener7);
     SETFN(w->lr.wiener[1], walk_lr_wiener5);
