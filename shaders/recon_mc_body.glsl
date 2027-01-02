@@ -85,12 +85,6 @@ int clip_px(int v) { return clamp(v, 0, pc.bitdepth_max); }
 #ifndef PIX_RD
 #define PIX_RD(i) int(uint(pix[i]))
 #endif
-// poids de l'OBMC (dav1d_obmc_masks), rangés par taille : [n .. 2n-1] pour n = 2, 4, 8, 16, 32
-TCONST int OBMC[64] = int[](
-     0,  0, 19,  0, 25, 14,  5,  0, 28, 22, 16, 11,  7,  3,  0,  0,
-    30, 27, 24, 21, 18, 15, 12, 10,  8,  6,  4,  3,  0,  0,  0,  0,
-    31, 29, 28, 26, 24, 23, 21, 20, 19, 17, 16, 14, 13, 12, 11,  9,
-     8,  7,  6,  5,  4,  4,  3,  2,  0,  0,  0,  0,  0,  0,  0,  0);
 
 // type de filtre horizontal / vertical selon l'énumération FILTER_2D de dav1d
 TCONST int F2D_H[9] = int[](0, 0, 0, 2, 2, 2, 1, 1, 1);
@@ -359,7 +353,10 @@ void main()
             }
         }
         if (ob != 0) {
-            const int m = OBMC[(ob & 255) + ((ob & 256) != 0 ? x : y)];
+            // poids (dav1d_obmc_masks) calculés par le CPU, 4 par entier dans e[4..11] : pas de table
+            // dans le shader, qui coûterait à tous les blocs sur Adreno
+            const int j = (ob & 256) != 0 ? x : y;
+            const int m = (extv[o + 4 + (j >> 2)] >> ((j & 3) * 8)) & 255;
             v = (PIX_RD(dst + y * st + x) * (64 - m) + v * m + 32) >> 6;
         }
         { TRCW(dst + y * st + x, int(v), 3u); PIX_WR(dst + y * st + x, v); }

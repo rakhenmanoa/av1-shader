@@ -4,15 +4,19 @@ Décodeur AV1 **hybride** : le CPU décode le flux (1re passe de dav1d,
 légèrement patchée), et toute la reconstruction tourne en **shaders Vulkan
 compute** (transformées, prédiction, filtres).
 
-**État : ça ne décode pas encore de vidéo.** Fait, et vérifié contre dav1d :
+**État : décode des vidéos entières**, images identiques à celles de dav1d
+(vérifié pixel par pixel, voir les tests). Gérés sur GPU : intra (tous les modes,
+CFL, palette, IntraBC), inter (simple, composé, masques, OBMC, inter-intra, warp,
+références d'une autre taille), transformées, déblocage, CDEF, super-résolution,
+restauration ; 8 et 10 bits, 4:2:0, 4:2:2 et 4:4:4.
 
-- runtime Vulkan (GPU intégrés et dédiés : Adreno, Intel, NVIDIA, AMD) ;
-- analyse complète des en-têtes de séquence et de trame, découpage des tuiles ;
-- décodeur arithmétique AV1 (msac) en shader (conservé en option : trop lent
-  pour une seule tuile, voir `bench_msac`) ;
-- export de la 1re passe de dav1d (blocs, coefficients) vers av1gpu ;
-- transformées inverses AV1 complètes en shader ;
-- fonctions de prédiction intra AV1 complètes en shader (tous les modes).
+**Pas encore géré** : grain de film (l'image est affichée sans le grain).
+
+Lire une vidéo (`-w` : fenêtre, `-fast` : sans attendre l'horloge, `-t` : fils de dav1d) :
+
+```sh
+./build/test_recon -play -w -t 4 video.ivf
+```
 
 Voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le plan complet.
 
@@ -79,7 +83,8 @@ ninja -C build
 | `test_parse` | en-têtes de séquence et de trame, image par image, contre libdav1d |
 | `bench_msac` | vitesse du décodeur arithmétique : GPU (mémoire globale / partagée) contre CPU |
 | `test_ipred x.ivf ...` | prédiction intra GPU (tous les modes, CFL, palette) refaite depuis les entrées capturées de dav1d |
-| `test_recon x.ivf ...` | **trames entières** (intra, et inter à compensation simple) reconstruites par le GPU (bords, prédictions, CFL, palette, résidus), comparées pixel par pixel à dav1d sans filtres |
+| `test_recon x.ivf ...` | **trames entières** reconstruites et filtrées par le GPU, comparées pixel par pixel à dav1d ; `INCOMPLET` si une image n'est pas gérée |
+| `tests/gen_media.sh` puis `tests/verif_all.sh` | fabrique les vidéos de vérification (un outil AV1 par vidéo) puis les compare toutes |
 | `test_recon_itx x.ivf ...` | transformées GPU sur les vrais coefficients de vidéos, comparées bloc par bloc à dav1d |
 | `av1gpu-pass1 x.ivf --verify` | la 1re passe exporte tout : images reconstruites depuis elle seule == dav1d |
 | `av1gpu-pass1 x.ivf -v` | blocs et coefficients par trame, part du temps CPU qui reviendra au GPU |

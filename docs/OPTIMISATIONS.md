@@ -178,3 +178,20 @@ images d'un motif ; la couche Khronos avec `validate_sync` ne signale rien (et s
 barrière retirée exprès). Essai sans effet, non gardé : portée des diagonales selon l'angle.
 
 Reste non géré : super-résolution et références d'une autre taille.
+
+## 2 janvier 2027 : outils AV1 manquants
+
+Des encodages ordinaires (SVT-AV1 preset 6, libaom en réglage lent) avaient presque toutes leurs
+images ignorées, sans que le test le dise (« bit-exact » sur les seules images comparées). Ajoutés :
+
+| Outil | Réalisation |
+|---|---|
+| OBMC | opération MC qui se mélange à l'image (`aux2`), niveau après la MC du bloc ; poids calculés par le CPU dans `e[4..11]` |
+| Inter-intra | prédiction intra qui se mélange à l'image (`aux1` = poids dans `op_pool`) |
+| Warp composé | source `f2d = 10`, paramètres de chaque bloc 8x8 dans `op_pool` |
+| Référence d'une autre taille | `mode >= 16` (MC), `f2d >= 32` (composée) ; emplacements de l'atlas à la taille maximale de la séquence, chacun avec sa géométrie |
+| Super-résolution | `recon_resize.comp` après le CDEF (et sur l'image déblocée si restauration) |
+
+Les chemins rapides de la MC ne changent pas : ces cas passent par la boucle générique. Ils sont
+donc exacts mais pas optimisés (jusqu'à 72 lectures par pixel).
+Corrigé aussi : relecture avec la mauvaise géométrie quand la taille change entre deux trames en vol.

@@ -74,7 +74,13 @@ typedef struct Av1Op {
        (0..9, 9 = bilinéaire), angle = mx, a = my (en 1/16 de pixel), b = x et flags = y
        de la source dans la référence (début du bloc), tile_w4 = numéro de référence,
        puis position dans le tampon de références (rempli par av1_recon) ; tile_h4 = pas
-       de ce tampon ; aux0, aux1 = taille du plan de référence (écrêtage). */
+       de ce tampon ; aux0, aux1 = taille du plan de référence (écrêtage).
+       mode 10 = warp 8x8 (coefficients dans e[0..3]) ; mode >= 16 = référence d'une autre
+       taille (filtre + 16, pas dx, dy en 1/1024 de pixel dans e[0..1]) ; tile_w4 = -1 : IntraBC.
+       aux2 != 0 : OBMC, mélange avec l'image (nombre de poids, | 256 si le poids suit la
+       colonne ; poids 0..64 en octets dans e[4..11]). */
+    /* INTRA avec aux1 != 0 : inter-intra, mélange avec la prédiction inter déjà dans l'image,
+       poids (w*h) dans op_pool à partir de aux1 - 1. */
     /* COMP (prédiction composée d'un bloc d'un plan : deux compensations de mouvement
        « prep » combinées) : e[0..7] = 1re référence, e[8..15] = 2e, chacune
        { numéro de référence puis position dans le tampon de références, largeur du plan,
@@ -92,6 +98,8 @@ typedef struct Av1P1Frame {
     const Dav1dSequenceHeader *seq;
     const Dav1dFrameHeader *hdr;
     int width, height;        /* taille codée (avant superres) */
+    int out_width;            /* largeur affichée et gardée en référence (= width sans superres) */
+    int rz_step[2], rz_start[2], rz_src_w[2];   /* superres : pas, départ et largeur source (luma, chroma) */
     int n_tiles;
     long n_txb;               /* blocs de transformée lus (y compris sans coefficient) */
     long n_coef;              /* emplacements de coefficients écrits */

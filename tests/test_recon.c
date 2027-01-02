@@ -73,6 +73,16 @@ static void present_ex(Ctx *c, int lay_, int hb_, int fw, int fh, int do_win, in
             SDL_RenderSetLogicalSize(ren, W, H);
             win_t0 = SDL_GetTicks();
         }
+        static int tW, tH;
+        if (tW != W || tH != H) {       /* la taille d'image a changé en cours de flux */
+            if (tW) {
+                SDL_DestroyTexture(tex);
+                tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, W, H);
+                if (!tex) { fprintf(stderr, "SDL : %s\n", SDL_GetError()); want_win = 0; goto nowin; }
+                SDL_RenderSetLogicalSize(ren, W, H);
+            }
+            tW = W; tH = H;
+        }
         int w8, h8;
         const uint8_t *o8 = g_from_atlas ? av1_recon_present_buf(c->rec, &w8, &h8) : av1_recon_out8(c->rec, &w8, &h8);
         static int chk = -1;
@@ -394,7 +404,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     av1_recon_invalidate(c->rec, fr->cur_key);   /* si la trame est ignorée, sa référence n'est plus valable */
     if (!fr->has_capture && !play) return;
     if (nogpu) { if (getenv("AV1GPU_INFO")) fprintf(stderr, "tuiles %dx%d, mise à jour CDF %s, primary_ref %d\n", fr->hdr->tiling.cols, fr->hdr->tiling.rows, fr->hdr->disable_cdf_update ? "désactivée" : "active", fr->hdr->primary_ref_frame); c->compared++; return; }
-    if (fr->n_unsup || fr->hdr->width[0] != fr->hdr->width[1] || !fr->n_ops) {
+    if (fr->n_unsup || !fr->n_ops) {
         c->skipped++;
         for (int k = 0; k < 8; k++) c->unsup[k] += fr->unsup_kind[k] > 0;
         return;
@@ -421,11 +431,11 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     const Av1ReconStats *st = av1_recon_stats(c->rec);
     if (async_play) {
         /* la trame courante part sur le GPU ; on affiche la précédente pendant ce temps */
-        pend[npend++] = (Pend){ fr->seq->layout, fr->seq->hbd, fr->width, fr->height, 1 };
+        pend[npend++] = (Pend){ fr->seq->layout, fr->seq->hbd, fr->out_width, fr->height, 1 };
         while (npend > max_pend) flush_oldest(c);
     } else {
         c->gpu_us += st->gpu_us;
-        present(c, fr->seq->layout, fr->seq->hbd, fr->width, fr->height);
+        present(c, fr->seq->layout, fr->seq->hbd, fr->out_width, fr->height);
     }
     c->compared++;
     n_rgpu += st->refs_gpu; n_rup += st->refs_up;
@@ -444,7 +454,7 @@ static void on_frame(void *opaque, const Av1P1Frame *fr)
     int nbk = 0, bk_x[16], bk_y[16], bk_p[16]; long bk_n[16], bk_tot = 0;   /* blocs 8x8 différents (-v) */
     for (int p = 0; p < np; p++) {
         /* image visible seulement : le remplissage jusqu'au multiple de 8 ne sert ni à l'affichage ni aux références */
-        const int w = p ? (fr->width + ssh) >> ssh : fr->width, h = p ? (fr->height + ssv) >> ssv : fr->height;
+        const int w = p ? (fr->out_width + ssh) >> ssh : fr->out_width, h = p ? (fr->height + ssv) >> ssv : fr->height;
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
                 const uint8_t *row = fr->ref_data[p] + (ptrdiff_t)y * fr->ref_stride[p];
@@ -737,10 +747,13 @@ int main(int argc, char **argv)
     if (c.pair_err) printf("ATTENTION : %ld bords mal appariés\n", c.pair_err);
     if (nocmp) printf("RÉSULTAT : non vérifié (comparaison désactivée)\n");
     else
+    if (!bad && !c.pair_err && c.skipped)   /* des images jamais comparées ne prouvent rien */
+        printf("RÉSULTAT : INCOMPLET, %ld trames non gérées (les autres sont bit-exact)\n", (long)c.skipped);
+    else
     printf(bad || c.pair_err ? "RÉSULTAT : %ld pixels différents dans %ld trames\n"
                 : "RÉSULTAT : bit-exact (%ld pixel différent dans %ld trames)\n", c.bad_pix, c.bad_frames);
     if (y4m_out) { fclose(y4m_out); printf("%ld trames écrites en y4m\n", y4m_n); }
     av1_recon_destroy(c.rec);
     vk_destroy(&c.vk);
-    return bad != 0 || c.pair_err != 0;
+    return bad != 0 || c.pair_err != 0 || (!nocmp && c.skipped);
 }

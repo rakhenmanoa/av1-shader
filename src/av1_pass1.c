@@ -367,20 +367,26 @@ static int find_src(Bridge *br, const Dav1dFrameContext *f, const uint8_t *src,
     return *id >= 0;
 }
 
-/* tables d'adresses de la trame : plans de l'image courante et des références */
-static void build_addr_maps(Bridge *br, const Dav1dFrameContext *f)
+/* image dans laquelle locate() cherche les destinations */
+static void set_cur_map(Bridge *br, const Dav1dPicture *pic)
 {
-    br->bps_shift = f->seq_hdr->hbd ? 1 : 0;
     for (int pl = 0; pl < 3; pl++) {
-        const ptrdiff_t stride = f->cur.stride[pl ? 1 : 0];
-        const int ssv = pl && f->cur.p.layout == DAV1D_PIXEL_LAYOUT_I420;
-        const int rows = ((f->cur.p.h + 127) & ~127) >> ssv;
-        br->cbase[pl] = f->cur.data[pl];
-        br->cend[pl] = f->cur.data[pl] ? (const uint8_t *)f->cur.data[pl] + stride * rows : NULL;
+        const ptrdiff_t stride = pic->stride[pl ? 1 : 0];
+        const int ssv = pl && pic->p.layout == DAV1D_PIXEL_LAYOUT_I420;
+        const int rows = ((pic->p.h + 127) & ~127) >> ssv;
+        br->cbase[pl] = pic->data[pl];
+        br->cend[pl] = pic->data[pl] ? (const uint8_t *)pic->data[pl] + stride * rows : NULL;
         br->cstride[pl] = (uint32_t)stride;
         br->crcp[pl] = stride > 0 && (uint64_t)stride * stride * rows < (1ull << 42) ?
             ((1ull << 42) + (uint64_t)stride - 1) / (uint64_t)stride : 0;
     }
+}
+
+/* tables d'adresses de la trame : plans de l'image courante et des références */
+static void build_addr_maps(Bridge *br, const Dav1dFrameContext *f)
+{
+    br->bps_shift = f->seq_hdr->hbd ? 1 : 0;
+    set_cur_map(br, &f->cur);
     br->nsm = 0;
     br->sm_last = 0;
     for (int pl = 0; pl < 3; pl++)
@@ -478,6 +484,7 @@ static void walk_blend_dir(void *dst, const void *tmp, int w, int h, int dir)
     *o = br->ob;
     o->x = x; o->y = y;
     o->aux2 = dir ? w | 256 : h;
+    memcpy(&o->e[4], &dav1d_obmc_masks[dir ? w : h], (size_t)(dir ? w : h));    /* poids, 32 octets au plus */
 }
 static void walk_blend_v(void *dst, ptrdiff_t ds, const void *tmp, int w, int h) { (void)ds; walk_blend_dir(dst, tmp, w, h, 1); }
 static void walk_blend_h(void *dst, ptrdiff_t ds, const void *tmp, int w, int h) { (void)ds; walk_blend_dir(dst, tmp, w, h, 0); }
@@ -1195,7 +1202,6 @@ static void setup_dsp(Bridge *br, const Dav1dDSPContext *real, int hbd)
             NOOP_ARRAY(cd->lr.wiener);
             NOOP_ARRAY(cd->lr.sgr);
         }
-        NOOP_ONE(cd->mc.resize);
     }
 
     for (int tx = 0; tx < N_RECT_TX_SIZES; tx++)
@@ -1450,6 +1456,9 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr = (Av1P1Frame){
         .seq = f->seq_hdr, .hdr = f->frame_hdr,
         .width = f->frame_hdr->width[0], .height = f->frame_hdr->height,
+        .out_width = f->sr_cur.p.p.w,
+        .rz_step = { f->resize_step[0], f->resize_step[1] }, .rz_start = { f->resize_start[0], f->resize_start[1] },
+        .rz_src_w = { 4 * f->bw, (4 * f->bw + (f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444)) >> (f->cur.p.layout != DAV1D_PIXEL_LAYOUT_I444) },
         .n_tiles = f->n_ts, .internal = f,
     };
     const uint8_t *mul = SIZE_MUL[f->cur.p.layout];
@@ -1539,7 +1548,8 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     }
     { double tq = p1_now(); p1_t[6] += tq - tm0; p1_t[2] += tq - tm0; tm0 = tq; }
     br->lre_n = 0;
-    if ((br->flags & AV1P1_LR) && f->lf.restore_planes && f->frame_hdr->width[0] == f->frame_hdr->width[1]) {
+    if ((br->flags & AV1P1_LR) && f->lf.restore_planes) {
+        set_cur_map(br, &f->sr_cur.p);      /* la restauration travaille sur l'image agrandie */
         for (int sby = 0; sby < f->sbh; sby++) f->bd_fn.filter_sbrow_lr(f, sby);
     }
     { double tq = p1_now(); p1_t[7] += tq - tm0; p1_t[2] += tq - tm0; tm0 = tq; if (!p1_nf++ && getenv("AV1GPU_FT")) atexit(p1_ft); }
@@ -1588,12 +1598,12 @@ static void on_pass1(void *cookie, Dav1dFrameContext *f)
     br->fr.n_refs = br->n_refs;
     memcpy(br->fr.refs, br->refs, sizeof(br->refs));
     br->fr.n_pair_err = br->pair_err;
-    br->fr.cur_key = f->cur.data[0];
+    br->fr.cur_key = f->sr_cur.p.data[0];   /* identité de la référence : image après superres */
 
     if (br->flags & AV1P1_CAPTURE) {
         memcpy(br->fr.live, g_live, sizeof(g_live));
         for (int i = 0; i < 8; i++)
-            if (f->frame_hdr->refresh_frame_flags & (1 << i)) g_live[i] = f->cur.data[0];
+            if (f->frame_hdr->refresh_frame_flags & (1 << i)) g_live[i] = f->sr_cur.p.data[0];
         /* la 2e passe CPU de dav1d suit : on capture ses transformées,
          * et le rappel utilisateur aura lieu dans on_post() */
         br->cap_pix_n = br->cap_coefs_n = 0;
@@ -1611,7 +1621,7 @@ static void on_commit_br(Bridge *br, Dav1dFrameContext *f)
     if (!(br->flags & AV1P1_CAPTURE)) {
         memcpy(br->fr.live, g_live, sizeof(g_live));
         for (int i = 0; i < 8; i++)
-            if (f->frame_hdr->refresh_frame_flags & (1 << i)) g_live[i] = f->cur.data[0];
+            if (f->frame_hdr->refresh_frame_flags & (1 << i)) g_live[i] = f->sr_cur.p.data[0];
     }
     if (br->flags & AV1P1_CAPTURE) return;
     br->cb(br->opaque, &br->fr);
@@ -1645,10 +1655,10 @@ static void on_post(void *cookie, Dav1dFrameContext *f)
     br->fr.ipred = br->ip;
     br->fr.ip_pool = br->ip_pool;
     for (int i = 0; i < 3; i++) {
-        br->fr.ref_data[i] = f->cur.data[i];
-        br->fr.ref_stride[i] = f->cur.stride[i ? 1 : 0];
+        br->fr.ref_data[i] = f->sr_cur.p.data[i];
+        br->fr.ref_stride[i] = f->sr_cur.p.stride[i ? 1 : 0];
     }
-    br->fr.cur_key = f->cur.data[0];
+    br->fr.cur_key = f->sr_cur.p.data[0];   /* identité de la référence : image après superres */
     br->fr.ref_w4 = f->bw;
     br->fr.ref_h4 = f->bh;
     br->cb(br->opaque, &br->fr);

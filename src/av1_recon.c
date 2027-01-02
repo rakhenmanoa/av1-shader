@@ -17,6 +17,7 @@
 #include "recon_copy_spv.h"
 #include "recon_lr_spv.h"
 #include "recon_refcopy_spv.h"
+#include "recon_resize_spv.h"
 #include "recon_out8_spv.h"
 #include "recon_fused_spv.h"
 #include "recon_inter_spv.h"
@@ -38,13 +39,14 @@
 #define GT_ENTS 4160
 
 typedef struct FrameSet {
-    VkBuf bops, bext, bpool, bpix, bac, bcoef, bref, bmask, blf, blev, bcdef, bpix2, blr, bpix3, bup, bout8;
+    VkBuf bops, bext, bpool, bpix, bac, bcoef, bref, bmask, blf, blev, bcdef, bpix2, blr, bpix3, bsr, bsrd, bup, bout8;
     int have_bup, have_bufs;
     VkBuf *bfin;              /* tampon de la trame finale : bpix, ou bpix2 après le CDEF */
     VkBuf *abuf[4];           /* tampons prêtés par le pont (coefficients, déblocage, niveaux, CDEF), gardés le temps du GPU */
     VkBuf bdbg;               /* mesure AV1GPU_CLOCK */
     int clk_pending;
     int o8_w, o8_h;
+    int poff[3], pst[3];      /* géométrie de bfin (la taille peut changer d'une trame en vol à l'autre) */
 } FrameSet;
 
 struct Av1Recon {
@@ -54,7 +56,7 @@ struct Av1Recon {
     size_t map_cap[3];
     int pq[VK_SLOTS], npq;            /* emplacements soumis, pas encore attendus (ordre) */
     VkCtx *vk;
-    VkPipe pred, resid, mc, comp, lf, lfm, cdef, cdefm, copy, copy2, copyup, refcopy, refback, lr, out8, fused, inter, fusedclk, fusedtrc;
+    VkPipe pred, resid, mc, comp, lf, lfm, cdef, cdefm, copy, copy2, copyup, refcopy, refback, resize, resized, lr, out8, fused, inter, fusedclk, fusedtrc;
     int clk;                    /* mesure AV1GPU_CLOCK : cycles par phase (shader fusionné avec horloge) */
     double clk_acc[64]; long clk_frames;
     int split_inter;            /* MC et composées dans recon_inter (pipeline léger) */
@@ -66,12 +68,11 @@ struct Av1Recon {
     VkBuf atlas;
     VkBuf scr;                /* brouillon T des workgroupes en mémoire globale (Adreno) */
     int gt;                   /* 1 : variante « T global » (Qualcomm, ou AV1GPU_GLOBAL_T=1) */
-    int atlas_ok, a_w, a_h;
+    int atlas_ok, a_w, a_h, a_lay;     /* taille maximale et format de la séquence */
     size_t refsz;
-    size_t tpoff[3], tpcw[3];         /* géométrie d'un emplacement de l'atlas */
     VkBuf bpres;                      /* image à afficher, I420 8 bits */
     int pres_w, pres_h, pres_ok;
-    struct { const void *key; unsigned long stamp; int valid; } slot[NSLOT];
+    struct { const void *key; unsigned long stamp; int valid, w, h; } slot[NSLOT];
     unsigned long clock;
     int nplanes;
     int pw[3], ph[3];         /* taille des plans (alignée sur 128) */
@@ -94,6 +95,20 @@ static double now_us(void)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
+}
+
+/* Plans serrés d'une image w x h dans un emplacement de l'atlas : début et largeur de
+ * chaque plan ; rend la taille occupée (pixels). Chaque emplacement a la taille de son image. */
+static size_t atlas_planes(int w, int h, int nplanes, int layout, size_t off[3], size_t cw[3])
+{
+    const int ssh = layout != DAV1D_PIXEL_LAYOUT_I444, ssv = layout == DAV1D_PIXEL_LAYOUT_I420;
+    size_t n = 4;
+    for (int p = 0; p < nplanes; p++) {
+        off[p] = n;
+        cw[p] = p ? (size_t)(w + ssh) >> ssh : (size_t)w;
+        n += cw[p] * (p ? (size_t)(h + ssv) >> ssv : (size_t)h);
+    }
+    return n;
 }
 
 Av1Recon *av1_recon_create(VkCtx *vk)
@@ -132,6 +147,8 @@ Av1Recon *av1_recon_create(VkCtx *vk)
         vk_pipe_create(vk, &r->copyup, recon_copy_spv, sizeof(recon_copy_spv), 2, 12) ||
         vk_pipe_create(vk, &r->refcopy, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
         vk_pipe_create(vk, &r->refback, recon_refcopy_spv, sizeof(recon_refcopy_spv), 2, 24) ||
+        vk_pipe_create(vk, &r->resize, recon_resize_spv, sizeof(recon_resize_spv), 2, 40) ||
+        vk_pipe_create(vk, &r->resized, recon_resize_spv, sizeof(recon_resize_spv), 2, 40) ||
         vk_pipe_create(vk, &r->lr, recon_lr_spv, sizeof(recon_lr_spv), 4, 48) ||
         vk_pipe_create(vk, &r->out8, recon_out8_spv, sizeof(recon_out8_spv), 2, 48) ||
         vk_pipe_create(vk, &r->fused, fused_spv, fused_bytes, r->gt ? 10 : 8, 72) ||
@@ -154,6 +171,10 @@ static void free_bufs1(Av1Recon *r)
 {
     if (!r->F->have_bufs) return;
     vk_buf_destroy(r->vk, &r->F->bops);
+    vk_buf_destroy(r->vk, &r->F->bext);
+    vk_buf_destroy(r->vk, &r->F->blev);
+    vk_buf_destroy(r->vk, &r->F->bout8);
+    vk_buf_destroy(r->vk, &r->F->bdbg);
     vk_buf_destroy(r->vk, &r->F->bpool);
     vk_buf_destroy(r->vk, &r->F->bpix);
     vk_buf_destroy(r->vk, &r->F->bac);
@@ -164,6 +185,8 @@ static void free_bufs1(Av1Recon *r)
     vk_buf_destroy(r->vk, &r->F->bpix2);
     vk_buf_destroy(r->vk, &r->F->blr);
     vk_buf_destroy(r->vk, &r->F->bpix3);
+    vk_buf_destroy(r->vk, &r->F->bsr);
+    vk_buf_destroy(r->vk, &r->F->bsrd);
     r->F->have_bufs = 0;
     if (r->F->have_bup) { vk_buf_destroy(r->vk, &r->F->bup); r->F->have_bup = 0; }
 }
@@ -229,6 +252,8 @@ void av1_recon_destroy(Av1Recon *r)
     if (r->atlas_ok) vk_buf_destroy(r->vk, &r->atlas);
     vk_pipe_destroy(r->vk, &r->copyup);
     vk_pipe_destroy(r->vk, &r->refcopy);
+    vk_pipe_destroy(r->vk, &r->resize);
+    vk_pipe_destroy(r->vk, &r->resized);
     vk_pipe_destroy(r->vk, &r->refback);
     vk_pipe_destroy(r->vk, &r->pred);
     vk_pipe_destroy(r->vk, &r->resid);
@@ -292,9 +317,11 @@ int av1_recon_present(Av1Recon *r, const void *key, int width, int height, int l
     const int flags = (hbd ? 2 : 0) | (layout == DAV1D_PIXEL_LAYOUT_I400 ? 16 : 0) |
                       (layout != DAV1D_PIXEL_LAYOUT_I444 ? 32 : 0) | (layout == DAV1D_PIXEL_LAYOUT_I420 ? 64 : 0);
     const size_t base = (size_t)s * r->refsz;
+    size_t tpoff[3] = { 0 }, tpcw[3] = { 0 };
+    atlas_planes(r->slot[s].w, r->slot[s].h, r->nplanes, layout, tpoff, tpcw);
     PC pc = { { W, H, W / 2, H / 2,
-                (int32_t)(base + r->tpoff[0]), (int32_t)(base + r->tpoff[1]), (int32_t)(base + r->tpoff[2]),
-                (int32_t)r->tpcw[0], (int32_t)r->tpcw[1], (int32_t)r->tpcw[2], flags, (int32_t)words } };
+                (int32_t)(base + tpoff[0]), (int32_t)(base + tpoff[1]), (int32_t)(base + tpoff[2]),
+                (int32_t)tpcw[0], (int32_t)tpcw[1], (int32_t)tpcw[2], flags, (int32_t)words } };
     VkStep st = { &r->out8, &pc, 1024, 1, 1 };
     const double us = vk_run_steps(vk, &st, 1);
     vk->slot = saved;
@@ -339,13 +366,13 @@ long av1_recon_clock(const Av1Recon *r, double out[64])
 uint32_t av1_recon_pixel(const Av1Recon *r, int plane, int x, int y)
 {
     const uint16_t *p = (r->rd->bfin ? r->rd->bfin : &r->rd->bpix)->map;
-    return p[r->poff[plane] + (size_t)y * r->pst[plane] + x];
+    return p[r->rd->poff[plane] + (size_t)y * r->rd->pst[plane] + x];
 }
 
 const uint16_t *av1_recon_row(const Av1Recon *r, int plane, int y)
 {
     const uint16_t *p = (r->rd->bfin ? r->rd->bfin : &r->rd->bpix)->map;
-    return p + r->poff[plane] + (size_t)y * r->pst[plane];
+    return p + r->rd->poff[plane] + (size_t)y * r->rd->pst[plane];
 }
 
 /* ---- niveaux -------------------------------------------------------------- */
@@ -753,29 +780,27 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     /* références : atlas persistant de NSLOT trames, plans serrés (un pixel sur 16 bits).
      * Une référence déjà reconstruite par le GPU y est retrouvée par l'identité de
      * l'image dav1d ; sinon elle est envoyée depuis la copie de dav1d. */
-    const int fw = fr->width, fh = fr->height;
+    const int fw = fr->out_width, fh = fr->height;    /* image gardée : après superres */
+    const int sr = fw != fr->width;
     size_t tpoff[3] = { 0 }, tpcw[3] = { 0 };
-    size_t refsz = 4;
-    for (int p = 0; p < r->nplanes; p++) {
-        const size_t cw = p ? (size_t)(fw + ssh) >> ssh : (size_t)fw;
-        const size_t ch = p ? (size_t)(fh + ssv) >> ssv : (size_t)fh;
-        tpoff[p] = refsz;
-        tpcw[p] = cw;
-        refsz += cw * ch;
-        r->tpoff[p] = tpoff[p];
-        r->tpcw[p] = tpcw[p];
-    }
-    if (!r->atlas_ok || r->refsz != refsz || r->a_w != fw || r->a_h != fh) {
-        if (r->atlas_ok) vk_buf_destroy(vk, &r->atlas);
+    const size_t cursz = atlas_planes(fw, fh, r->nplanes, layout, tpoff, tpcw);
+    const int mw = fr->seq->max_width > fw ? fr->seq->max_width : fw, mh = fr->seq->max_height > fh ? fr->seq->max_height : fh;
+    if (!r->atlas_ok || cursz > r->refsz || r->a_w != mw || r->a_h != mh || r->a_lay != layout) {
+        /* emplacements à la taille maximale de la séquence : les références gardent leur place
+         * quand la taille d'image change en cours de séquence */
+        size_t o_[3], c_[3];
+        if (r->atlas_ok) { vkDeviceWaitIdle(vk->dev); vk_buf_destroy(vk, &r->atlas); }
         r->atlas_ok = 0;
         memset(r->slot, 0, sizeof(r->slot));
-        if (vk_buf_create(vk, &r->atlas, (VkDeviceSize)NSLOT * refsz * 2)) {
+        r->refsz = atlas_planes(mw, mh, r->nplanes, layout, o_, c_);
+        if (vk_buf_create(vk, &r->atlas, (VkDeviceSize)NSLOT * r->refsz * 2)) {
             free(level); free(cls); free(partner); free(start); free(fill);
             return -1;
         }
         r->atlas.persist = 1;
-        r->atlas_ok = 1; r->refsz = refsz; r->a_w = fw; r->a_h = fh;
+        r->atlas_ok = 1; r->a_w = mw; r->a_h = mh; r->a_lay = layout;
     }
+    const size_t refsz = r->refsz;
     av1_recon_invalidate(r, fr->cur_key);
     int rslot[8] = { 0 }, up_ref[8], n_up = 0;
     size_t refoff[8][3] = { { 0 } };
@@ -802,13 +827,16 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             }
             r->slot[s].key = fr->refs[i].data[0];
             r->slot[s].valid = 1;
+            r->slot[s].w = fr->refs[i].w; r->slot[s].h = fr->refs[i].h;
             up_ref[n_up++] = i;
         }
         r->slot[s].stamp = ++r->clock;
         rslot[i] = s;
+        size_t ro[3], rw[3];
+        atlas_planes(fr->refs[i].w, fr->refs[i].h, r->nplanes, layout, ro, rw);
         for (int p = 0; p < r->nplanes; p++) {
-            refoff[i][p] = (size_t)s * refsz + tpoff[p];
-            refw[i][p] = (int)tpcw[p];
+            refoff[i][p] = (size_t)s * refsz + ro[p];
+            refw[i][p] = (int)rw[p];
         }
     }
     r->st.refs_up = n_up;
@@ -826,6 +854,15 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         }
     if (cur_slot < 0) cur_slot = 0;
 
+    /* superres : géométrie de l'image agrandie (même hauteur) */
+    int upst[3] = { 0 }, upoff[3] = { 0 };
+    size_t uptotal = 0;
+    for (int p = 0; p < r->nplanes && sr; p++) {
+        upst[p] = ((fw + 127) & ~127) >> (p ? ssh : 0);
+        upoff[p] = (int)uptotal;
+        uptotal += (size_t)upst[p] * r->ph[p];
+    }
+
     const double tq2 = now_us();
     if (vk_buf_reserve(vk, &r->F->bmask, (fr->n_mask ? fr->n_mask : 1) * 4) ||
         (lfb == &r->F->blf ? vk_buf_reserve(vk, lfb, (size_t)(64 + (fr->n_lf ? fr->n_lf : 1) * (fr->lf_masks ? 320 : 8)) * 4) : 0) ||
@@ -833,7 +870,9 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         (cdb == &r->F->bcdef ? vk_buf_reserve(vk, cdb, (size_t)(fr->n_cdef ? fr->n_cdef : 1) * 32) : 0) ||
         vk_buf_reserve(vk, &r->F->bpix2, fr->n_cdef ? total * 2 : 4) ||
         vk_buf_reserve(vk, &r->F->blr, (size_t)(fr->n_lr ? fr->n_lr : 1) * 64) ||
-        vk_buf_reserve(vk, &r->F->bpix3, fr->n_lr ? total * 2 : 4) ||
+        vk_buf_reserve(vk, &r->F->bpix3, fr->n_lr ? (sr ? uptotal : total) * 2 : 4) ||
+        vk_buf_reserve(vk, &r->F->bsr, sr ? uptotal * 2 : 4) ||
+        vk_buf_reserve(vk, &r->F->bsrd, sr && fr->n_lr ? uptotal * 2 : 4) ||
         vk_buf_reserve(vk, &r->F->bops, (size_t)(n ? n : 1) * 64) ||
         vk_buf_reserve(vk, &r->F->bext, (size_t)(n ? n : 1) * 64) ||
         vk_buf_reserve(vk, &r->F->bpool, pool_need * 4) ||
@@ -847,8 +886,8 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     {   /* seul le tampon de la trame finale est relu ; les autres restent en VRAM */
         VkBuf *down_never[] = { &r->F->bops, &r->F->bext, &r->F->bpool, &r->F->bac, cb, &r->F->bmask, lfb, levb, cdb, &r->F->blr };
         for (size_t k = 0; k < sizeof down_never / sizeof *down_never; k++) down_never[k]->no_down = 1;
-        r->F->bpix2.no_up = 1; r->F->bpix3.no_up = 1;
-        r->F->bpix.no_down = r->F->bpix2.no_down = r->F->bpix3.no_down = 1;
+        r->F->bpix2.no_up = r->F->bpix3.no_up = r->F->bsr.no_up = r->F->bsrd.no_up = 1;
+        r->F->bpix.no_down = r->F->bpix2.no_down = r->F->bpix3.no_down = r->F->bsr.no_down = r->F->bsrd.no_down = 1;
     }
     const double tq3 = now_us();
     /* opérations GPU : 16 entiers (champs jusqu'à aux) ; e[] dans le tampon annexe,
@@ -869,7 +908,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             Av1Op *dd = (Av1Op *)d;   /* champs < 64 octets seulement */
             dd->tile_w4 = s->tile_w4 < 0 ? r->poff[s->plane] : (int32_t)refoff[s->tile_w4][s->plane];
             dd->tile_h4 = s->tile_w4 < 0 ? r->pst[s->plane] : refw[s->tile_w4][s->plane];
-            if (s->mode >= 10) { memcpy(ext + (size_t)pos * 16, s->e, 16); if (pos + 1 > ext_end) ext_end = pos + 1; }
+            if (s->mode >= 10 || s->aux2) { memcpy(ext + (size_t)pos * 16, s->e, s->aux2 ? 48 : 16); if (pos + 1 > ext_end) ext_end = pos + 1; }
         } else if (s->kind == AV1_OP_COMP) {
             if (pos + 1 > ext_end) ext_end = pos + 1;
             int32_t *x = ext + (size_t)pos * 16;
@@ -891,13 +930,14 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         const int bps = fr->seq->hbd ? 2 : 1;
         for (int u = 0; u < n_up; u++) {
             const int i = up_ref[u];
-            if (fr->refs[i].w != fw || fr->refs[i].h != fh) { free(level); free(cls); free(partner); free(start); free(fill); return -1; }
+            size_t ro[3], rw[3];
+            if (atlas_planes(fr->refs[i].w, fr->refs[i].h, r->nplanes, layout, ro, rw) > refsz) { free(level); free(cls); free(partner); free(start); free(fill); return -1; }
             for (int p = 0; p < r->nplanes; p++) {
-                const int cw = (int)tpcw[p];
-                const int ch = p ? (fh + ssv) >> ssv : fh;
+                const int cw = (int)rw[p];
+                const int ch = p ? (fr->refs[i].h + ssv) >> ssv : fr->refs[i].h;
                 for (int y = 0; y < ch; y++) {
                     const uint8_t *row = fr->refs[i].data[p] + (ptrdiff_t)y * fr->refs[i].stride[p];
-                    uint16_t *o = rp + (size_t)u * refsz + tpoff[p] + (size_t)y * cw;
+                    uint16_t *o = rp + (size_t)u * refsz + ro[p] + (size_t)y * cw;
                     if (bps == 2) for (int x = 0; x < cw; x++) o[x] = ((const uint16_t *)row)[x];
                     else          for (int x = 0; x < cw; x++) o[x] = row[x];
                 }
@@ -949,11 +989,19 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     if (cdb == &r->F->bcdef) { if (fr->n_cdef) memcpy(cdb->map, fr->cdef, (size_t)fr->n_cdef * 32); }
     else cdb->size = fr->n_cdef ? (VkDeviceSize)fr->n_cdef * 32 : 4;
     VkBuf *cbuf = fr->n_cdef ? &r->F->bpix2 : &r->F->bpix;
+    VkBuf *dbuf = &r->F->bpix;      /* image déblocée, lue par la restauration */
+    if (sr) {
+        VkBuf *b1[2] = { cbuf, &r->F->bsr }, *b2[2] = { dbuf, &r->F->bsrd };
+        vk_pipe_bind(vk, &r->resize, b1);
+        vk_pipe_bind(vk, &r->resized, b2);
+        cbuf = &r->F->bsr;
+        dbuf = &r->F->bsrd;
+    }
     r->F->bfin = fr->n_lr ? &r->F->bpix3 : cbuf;
     r->F->bfin->no_down = (r->want_out8 && !r->keep_full) || r->discard;
     /* CDEF dernière étape : il écrit directement dans l'atlas (pas de recopie de l'image) */
-    const int direct = fr->n_cdef && fr->cdef_masks && !fr->n_lr;
-    const int o8w = fr->width & ~1, o8h = fr->height & ~1;
+    const int direct = fr->n_cdef && fr->cdef_masks && !fr->n_lr && !sr;
+    const int o8w = fw & ~1, o8h = fr->height & ~1;
     const size_t o8words = ((size_t)o8w * o8h * 3 / 2 + 3) / 4;
     if (r->want_out8) {
         if (vk_buf_reserve(vk, &r->F->bout8, o8words * 4)) { free(level); free(cls); free(partner); free(start); free(fill); return -1; }
@@ -964,7 +1012,7 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
         r->F->o8_w = o8w; r->F->o8_h = o8h;
     }
     if (fr->n_lr) memcpy(r->F->blr.map, fr->lr, (size_t)fr->n_lr * 64);
-    VkBuf *blrb[4] = { &r->F->blr, cbuf, &r->F->bpix, &r->F->bpix3 };
+    VkBuf *blrb[4] = { &r->F->blr, cbuf, dbuf, &r->F->bpix3 };
     vk_pipe_bind(vk, &r->lr, blrb);
     VkBuf *bcp2[2] = { cbuf, &r->F->bpix3 };
     vk_pipe_bind(vk, &r->copy2, bcp2);
@@ -1171,6 +1219,23 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
             ns++;
         }
     }
+    if (sr) {
+        if (ns + 8 >= cap) { cap = ns + 16; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
+        int first = 1;
+        for (int k = 0; k < (fr->n_lr ? 2 : 1); k++)
+            for (int p = 0; p < r->nplanes; p++) {
+                const int cw = (int)tpcw[p], ch = p ? (fh + ssv) >> ssv : fh;
+                pcs[ns] = (PC){ { r->poff[p], r->pst[p], upoff[p], upst[p], cw, ch, fr->rz_src_w[p > 0],
+                                  fr->rz_step[p > 0], fr->rz_start[p > 0], bdmax } };
+                steps[ns] = (VkStep){ k ? &r->resized : &r->resize, NULL, (uint32_t)(cw + 255) / 256, (uint32_t)(ch < 512 ? ch : 512), 1 };
+                steps[ns].nobar = !first;       /* plans et images indépendants */
+                first = 0;
+                ns++;
+            }
+        /* la suite (restauration, référence, affichage) travaille sur l'image agrandie */
+        for (int p = 0; p < r->nplanes; p++) { r->poff[p] = upoff[p]; r->pst[p] = r->pw[p] = upst[p]; }
+        total = uptotal;
+    }
     if (fr->n_lr) {
         if (ns + 4 >= cap) { cap *= 2; steps = realloc(steps, cap * sizeof(VkStep)); pcs = realloc(pcs, cap * sizeof(PC)); }
         pcs[ns] = (PC){ { (int32_t)total, 0, 0 } };
@@ -1233,12 +1298,15 @@ int av1_recon_frame(Av1Recon *r, const Av1P1Frame *fr)
     { static double a, b, cc, d1, d2, d3, d4; static int k; a += tq0 - t0; b += tq1 - tq0; cc += tq2 - tq1;
       d1 += tq3 - tq2; d2 += tq4 - tq3; d3 += tq5 - tq4; d4 += now_us() - tq5;
       if (getenv("AV1GPU_PT") && ++k % 20 == 0) fprintf(stderr, "planif (µs/trame) : cartes %.0f, niveaux %.0f, tri+refs %.0f, réserve %.0f, ops %.0f, copies %.0f, liaisons+étapes %.0f\n", a / k, b / k, cc / k, d1 / k, d2 / k, d3 / k, d4 / k); }
+    memcpy(r->F->poff, r->poff, sizeof(r->poff));
+    memcpy(r->F->pst, r->pst, sizeof(r->pst));
     r->st.gpu_us = vk_run_steps(vk, steps, ns);
     if (vk->async) r->pq[r->npq++] = myslot;
     else r->rd = r->F;
     r->cur = (myslot + 1) % (VK_SLOTS - 1);   /* le dernier emplacement sert à l'affichage */
     r->slot[cur_slot].key = fr->cur_key;
     r->slot[cur_slot].valid = 1;
+    r->slot[cur_slot].w = fw; r->slot[cur_slot].h = fh;
     r->slot[cur_slot].stamp = ++r->clock;
     free(steps); free(pcs); free(level); free(cls); free(partner); free(start); free(fill);
     return 0;
