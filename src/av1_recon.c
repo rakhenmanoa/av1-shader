@@ -85,7 +85,7 @@ struct Av1Recon {
     int poff[3];              /* début de chaque plan dans le tampon de pixels */
     Av1ReconStats st;
     /* tampons de coefficients écrits directement par le pont (av1p1_set_coef_alloc) */
-#define NCPOOL 96
+#define NCPOOL 320           /* 4 par élément de file, par fil du pont et par trame en vol */
     VkBuf cpool[NCPOOL];
     pthread_mutex_t cpool_mtx;
     Av1P1Bufs *adopt;

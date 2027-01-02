@@ -250,8 +250,12 @@ typedef struct QItem {
     Dav1dFrameHeader hdr;
     Av1P1Bufs bufs;
 } QItem;
-#define NQ 8   /* éléments en file : une trame donne deux éléments (données, affichage) */
-static QItem qitems[NQ];
+/* Éléments en file (une trame en donne deux avec la fenêtre : données, affichage). La file
+ * absorbe les grosses images, dont le décodage entropique (10 à 30 ms sur un seul fil)
+ * arrêterait le GPU. AV1GPU_QUEUE=n change la profondeur. */
+#define NQ_MAX 64
+static QItem qitems[NQ_MAX];
+static int nq = 8;
 static int q_head, q_count, q_on;
 static pthread_mutex_t q_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;
@@ -272,8 +276,8 @@ static pthread_mutex_t prod_mtx = PTHREAD_MUTEX_INITIALIZER;   /* plusieurs prod
 static QItem *q_reserve(void)
 {
     pthread_mutex_lock(&q_mtx);
-    while (q_count == NQ) pthread_cond_wait(&q_cv, &q_mtx);
-    QItem *it = &qitems[(q_head + q_count) % NQ];
+    while (q_count == nq) pthread_cond_wait(&q_cv, &q_mtx);
+    QItem *it = &qitems[(q_head + q_count) % nq];
     pthread_mutex_unlock(&q_mtx);
     return it;
 }
@@ -385,7 +389,7 @@ static void *q_consumer(void *arg)
         }
         const int end = it->end;
         pthread_mutex_lock(&q_mtx);
-        q_head = (q_head + 1) % NQ;
+        q_head = (q_head + 1) % nq;
         q_count--;
         pthread_cond_broadcast(&q_cv);
         pthread_mutex_unlock(&q_mtx);
@@ -667,6 +671,7 @@ int main(int argc, char **argv)
     async_play = play && !nogpu && !getenv("AV1GPU_SYNC");
     av1_recon_set_async(c.rec, async_play);
     q_on = async_play;
+    if (getenv("AV1GPU_QUEUE")) { nq = atoi(getenv("AV1GPU_QUEUE")); nq = nq < 2 ? 2 : nq > NQ_MAX ? NQ_MAX : nq; }
     if (getenv("AV1GPU_INFLIGHT")) { max_pend = atoi(getenv("AV1GPU_INFLIGHT")); if (max_pend < 1) max_pend = 1; if (max_pend > NPEND - 1) max_pend = NPEND - 1; }
     if (q_on && !getenv("AV1GPU_COEF_COPY")) av1p1_set_coef_alloc(av1_recon_coef_alloc, c.rec);
     disp_order = q_on && want_win_any() && !getenv("AV1GPU_DECODE_ORDER");
