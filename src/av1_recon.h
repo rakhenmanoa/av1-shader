@@ -41,7 +41,11 @@ void av1_recon_set_async(Av1Recon *r, int on);
 /* Affichage dans l'ordre de dav1d : l'image de clé key (data[0] de la Dav1dPicture
  * rendue par dav1d_get_picture) est convertie en I420 8 bits depuis l'atlas GPU.
  * Renvoie 0 si fait, 1 si l'image n'est pas dans l'atlas. Synchrone. */
-int av1_recon_present(Av1Recon *r, const void *key, int width, int height, int layout, int hbd);
+int av1_recon_present(Av1Recon *r, const void *key, int width, int height, int layout, int hbd,
+                      const Dav1dFilmGrainData *fg, int identity);   /* fg : grain à ajouter, ou NULL */
+/* Grain de film sur les pixels rendus par av1_recon_frame (pixel, row, out8) ; les
+ * références n'en reçoivent jamais. Désactivé par défaut (comparaison avec dav1d). */
+void av1_recon_set_grain(Av1Recon *r, int on);
 const uint8_t *av1_recon_present_buf(const Av1Recon *r, int *w, int *h);
 /* Sortie d'affichage : le GPU produit aussi l'image en I420 8 bits tassé (Y W*H,
  * puis U et V W/2*H/2, W et H rendus pairs). Sans keep_full, l'image complète

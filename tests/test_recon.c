@@ -51,6 +51,7 @@ typedef struct Ctx {
     int verbose;
 } Ctx;
 
+static int grain = 1;      /* grain de film en lecture (-nograin : sans) */
 static int disp_order;     /* fenêtre : ordre d'affichage de dav1d, images prises dans l'atlas */
 static int g_from_atlas;
 static void present_ex(Ctx *c, int lay_, int hb_, int fw, int fh, int do_win, int do_y4m)
@@ -242,7 +243,8 @@ typedef struct QItem {
     int end;
     int pres;                 /* afficher l'image de clé pkey (ordre de dav1d) */
     const void *pkey;
-    int pw, ph, plyt, phb;
+    int pw, ph, plyt, phb, pid;
+    Dav1dFilmGrainData pfg;
     Av1P1Frame fr;
     Dav1dSequenceHeader seq;
     Dav1dFrameHeader hdr;
@@ -335,6 +337,8 @@ static void got_pictures(Dav1dContext *d)
             it->pkey = pic.data[0];
             it->pw = pic.p.w; it->ph = pic.p.h;
             it->plyt = pic.p.layout; it->phb = pic.p.bpc > 8;
+            it->pfg = pic.frame_hdr->film_grain.data;
+            it->pid = pic.seq_hdr->mtrx == DAV1D_MC_IDENTITY;
             q_push();
             pthread_mutex_unlock(&prod_mtx);
         }
@@ -354,7 +358,7 @@ static void *q_consumer(void *arg)
             flush_pending(c);
         } else if (it->pres) {
             flush_pending(c);
-            if (!av1_recon_present(c->rec, it->pkey, it->pw, it->ph, it->plyt, it->phb)) {
+            if (!av1_recon_present(c->rec, it->pkey, it->pw, it->ph, it->plyt, it->phb, grain ? &it->pfg : NULL, it->pid)) {
                 static FILE *dump; static int dump_init;
                 if (!dump_init) { dump_init = 1; const char *dp = getenv("AV1GPU_DUMP_PRES"); if (dp) dump = fopen(dp, "wb"); }
                 if (dump) {
@@ -529,7 +533,7 @@ static int run(Ctx *c, const char *path)
     Dav1dSettings s;
     dav1d_default_settings(&s);
     s.n_threads = nthreads;
-    if (play) s.apply_grain = 0;   /* le grain n'est pas appliqué : l'image rendue est celle décodée */
+    if (play) s.apply_grain = 0;   /* le GPU ajoute le grain lui-même ; l'image de dav1d n'est pas lue */
     s.max_frame_delay = nthreads > 1 ? fdelay : 1;
     s.logger.callback = NULL;
     if (nthreads > 1) fprintf(stderr, "dav1d : %d fils, %d images en parallèle\n", nthreads, dav1d_get_frame_delay(&s));
@@ -637,6 +641,7 @@ int main(int argc, char **argv)
             return 1;
 #endif
         }
+        else if (!strcmp(argv[first], "-nograin")) grain = 0;
         else if (!strcmp(argv[first], "-o") && first + 1 < argc) {
             y4m_out = fopen(argv[++first], "wb");
             if (!y4m_out) { perror("sortie"); return 1; }
@@ -645,7 +650,7 @@ int main(int argc, char **argv)
         else break;
         first++;
     }
-    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w [-fast]] [-t threads [-fd images_en_vol] (avec -play)] [-o sortie.y4m] [-n nb_trames] video.ivf [...]\n", argv[0]); return 1; }
+    if (argc <= first) { fprintf(stderr, "usage : %s [-v] [-w [-fast]] [-t threads [-fd images_en_vol] (avec -play)] [-o sortie.y4m] [-n nb_trames] [-nograin] video.ivf [...]\n", argv[0]); return 1; }
     if (vk_init(&c.vk, 1)) return 1;
     c.rec = av1_recon_create(&c.vk);
     if (!c.rec) return 1;
@@ -660,6 +665,7 @@ int main(int argc, char **argv)
     av1_recon_set_out8(c.rec, play && want_win_any() && !getenv("AV1GPU_CPU_OUT"), y4m_out != NULL || !play || getenv("AV1GPU_CHECK_OUT8") != NULL);
     /* lecture sans fenêtre ni fichier : rien ne lit les pixels, ne pas les relire depuis la VRAM */
     av1_recon_set_discard(c.rec, play && !want_win_any() && !y4m_out && !getenv("AV1GPU_READBACK"));
+    av1_recon_set_grain(c.rec, play && grain && !disp_order);   /* fenêtre : ajouté au moment d'afficher */
     CPU0 = cpu_ms();
     main_thr = pthread_self();
     cpu_main0 = thr_cpu_ms(main_thr);

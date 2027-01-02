@@ -1,0 +1,81 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+/*
+ * av1gpu — grain de film : image décodée (atlas de références) -> image affichée.
+ * La référence elle-même ne reçoit jamais de grain. Portage par pixel de
+ * fgy_32x32xn_c et fguv_32x32xn_c (dav1d/src/filmgrain_tmpl.c, BSD-2) ; les tables
+ * viennent de src/av1_grain.c (positions : enum GR_* de av1_grain.h).
+ * Grille 2D : x = colonne, lignes réparties entre les workgroups de y.
+ */
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { uint16_t inp[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Tab { int tab[]; };
+layout(std430, set = 0, binding = 2) buffer Out { uint16_t outp[]; };
+layout(push_constant) uniform PC { int plane, w, h; } pc;
+
+int g_sx, g_sy, g_ncol, g_rand, g_lut, g_scal, g_lo, g_hi;
+
+int byte_at(int base, int i) { return (tab[base + (i >> 2)] >> ((i & 3) * 8)) & 255; }
+int round2(int v, int s) { return (v + ((1 << s) >> 1)) >> s; }
+int clipg(int v) { return clamp(v, g_lo, g_hi); }
+
+// motif au pixel (x, y) du bloc, pour le tirage du bloc décalé de (-ox, -oy)
+int sample_lut(int bx, int by, int ox, int oy, int x, int y)
+{
+    const int r = byte_at(g_rand, (by - oy) * g_ncol + bx - ox);
+    const int X = 3 + (2 >> g_sx) * (3 + (r >> 4)) + x + (32 >> g_sx) * ox;
+    const int Y = 3 + (2 >> g_sy) * (3 + (r & 15)) + y + (32 >> g_sy) * oy;
+    const int i = (pc.plane * 73 + Y) * 82 + X;
+    return bitfieldExtract(tab[g_lut + (i >> 1)], (i & 1) * 16, 16);   // signé
+}
+
+// mélange d'un bloc avec son voisin sur les 2 (ou 1) premiers pixels ; d : distance au bord
+int mix_old(int old, int cur, int d, int ss)
+{
+    return clipg(ss != 0 ? round2(old * 23 + cur * 22, 5) : d == 0 ? round2(old * 27 + cur * 17, 5) : round2(old * 17 + cur * 27, 5));
+}
+
+void main()
+{
+    const int x = int(gl_GlobalInvocationID.x), p = pc.plane;
+    if (x >= pc.w) return;
+    const int so = tab[p], ss = tab[3 + p], d0 = tab[6 + p], ds = tab[9 + p];
+    const bool apply = tab[12 + p] != 0;
+    const int lsx = tab[15], lsy = tab[16], bdmax = tab[17], shift = tab[19];
+    const bool overlap = tab[18] != 0;
+    g_sx = p != 0 ? lsx : 0;
+    g_sy = p != 0 ? lsy : 0;
+    g_scal = tab[30]; g_lut = tab[31]; g_rand = tab[32]; g_ncol = tab[33];
+    const int ctr = (bdmax + 1) >> 1;
+    g_lo = -ctr; g_hi = ctr - 1;
+    const bool cfl = tab[23] != 0;
+    const int curve = (p == 0 || cfl ? 0 : p) * (bdmax + 1);
+    const int vmin = tab[20], vmax = p == 0 ? tab[21] : tab[22];
+    const int bw = 5 - g_sx, bh = 5 - g_sy;
+    const int bx = x >> bw, lx = x & ((1 << bw) - 1);
+    const bool ovx = overlap && bx > 0 && lx < (2 >> g_sx);
+
+    for (int y = int(gl_WorkGroupID.y); y < pc.h; y += int(gl_NumWorkGroups.y)) {
+        int v = int(uint(inp[so + y * ss + x]));
+        if (apply) {
+            const int by = y >> bh, ly = y & ((1 << bh) - 1);
+            int g = sample_lut(bx, by, 0, 0, lx, ly);
+            if (ovx) g = mix_old(sample_lut(bx, by, 1, 0, lx, ly), g, lx, g_sx);
+            if (overlap && by > 0 && ly < (2 >> g_sy)) {
+                int t = sample_lut(bx, by, 0, 1, lx, ly);
+                if (ovx) t = mix_old(sample_lut(bx, by, 1, 1, lx, ly), t, lx, g_sx);
+                g = mix_old(t, g, ly, g_sy);
+            }
+            int idx = v;
+            if (p != 0) {
+                // intensité d'après la luma décodée au même endroit
+                const int lo = tab[0] + (y << lsy) * tab[3], X = x << lsx;
+                int avg = int(uint(inp[lo + X]));
+                if (lsx != 0) avg = (avg + int(uint(inp[lo + min(X + 1, tab[34] - 1)])) + 1) >> 1;
+                idx = cfl ? avg : clamp(((avg * tab[26 + p - 1] + v * tab[24 + p - 1]) >> 6) + tab[28 + p - 1], 0, bdmax);
+            }
+            v = clamp(v + round2(byte_at(g_scal, curve + idx) * g, shift), vmin, vmax);
+        }
+        outp[d0 + y * ds + x] = uint16_t(uint(v));
+    }
+}

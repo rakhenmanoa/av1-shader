@@ -8,11 +8,10 @@ compute** (transformées, prédiction, filtres).
 (vérifié pixel par pixel, voir les tests). Gérés sur GPU : intra (tous les modes,
 CFL, palette, IntraBC), inter (simple, composé, masques, OBMC, inter-intra, warp,
 références d'une autre taille), transformées, déblocage, CDEF, super-résolution,
-restauration ; 8 et 10 bits, 4:2:0, 4:2:2 et 4:4:4.
+restauration, grain de film ; 8 et 10 bits, 4:2:0, 4:2:2 et 4:4:4.
 
-**Pas encore géré** : grain de film (l'image est affichée sans le grain).
-
-Lire une vidéo (`-w` : fenêtre, `-fast` : sans attendre l'horloge, `-t` : fils de dav1d) :
+Lire une vidéo (`-w` : fenêtre, `-fast` : sans attendre l'horloge, `-t` : fils de dav1d,
+`-nograin` : sans grain de film) :
 
 ```sh
 ./build/test_recon -play -w -t 4 video.ivf
@@ -85,6 +84,7 @@ ninja -C build
 | `test_ipred x.ivf ...` | prédiction intra GPU (tous les modes, CFL, palette) refaite depuis les entrées capturées de dav1d |
 | `test_recon x.ivf ...` | **trames entières** reconstruites et filtrées par le GPU, comparées pixel par pixel à dav1d ; `INCOMPLET` si une image n'est pas gérée |
 | `tests/gen_media.sh` puis `tests/verif_all.sh` | fabrique les vidéos de vérification (un outil AV1 par vidéo) puis les compare toutes |
+| `tests/verif_grain.sh test_recon x.ivf ...` | grain de film : images lues, comparées à celles du programme `dav1d` |
 | `test_recon_itx x.ivf ...` | transformées GPU sur les vrais coefficients de vidéos, comparées bloc par bloc à dav1d |
 | `av1gpu-pass1 x.ivf --verify` | la 1re passe exporte tout : images reconstruites depuis elle seule == dav1d |
 | `av1gpu-pass1 x.ivf -v` | blocs et coefficients par trame, part du temps CPU qui reviendra au GPU |

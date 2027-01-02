@@ -11,7 +11,7 @@ find_package(Vulkan REQUIRED)
 find_program(GLSLANG glslangValidator REQUIRED)
 
 # --- Shaders GLSL -> SPIR-V embarqué dans un en-tête C -----------------------
-set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_resize recon_out8 recon_fused recon_inter recon_fused_clk recon_fused_trc recon_lfm recon_cdefm)
+set(SHADERS itx test_msac test_ipred recon_pred recon_mc recon_comp recon_lf recon_cdef recon_copy recon_lr recon_refcopy recon_resize recon_grain recon_out8 recon_fused recon_inter recon_fused_clk recon_fused_trc recon_lfm recon_cdefm)
 set(SPV_HEADERS)
 # Diagnostic : -DAV1GPU_TSIZE=8192 gonfle la mémoire partagée du shader fusionné (un workgroup par unité)
 set(AV1GPU_TSIZE "" CACHE STRING "taille de T (entiers) imposée au shader fusionné")
@@ -172,7 +172,7 @@ if(DAV1D_LIB)
   target_link_libraries(test_ipred av1gpu ${DAV1D_LIB} Threads::Threads m)
 
   # reconstruction d'une trame sur le GPU
-  add_library(av1gpu_recon STATIC src/av1_recon.c src/av1_pass1.c)
+  add_library(av1gpu_recon STATIC src/av1_recon.c src/av1_pass1.c src/av1_grain.c)
   target_include_directories(av1gpu_recon PUBLIC ${DAV1D_INCLUDES} ${DAV1D_SRC_DIR} ${DAV1D_BUILD_DIR})
   target_link_libraries(av1gpu_recon PUBLIC av1gpu)
   add_executable(test_recon tests/test_recon.c)
