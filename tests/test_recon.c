@@ -255,7 +255,7 @@ typedef struct QItem {
  * arrêterait le GPU. AV1GPU_QUEUE=n change la profondeur. */
 #define NQ_MAX 64
 static QItem qitems[NQ_MAX];
-static int nq = 8;
+static int nq = 16;   /* RTX 2060 : 16 gagne 8 % en 1080p sur 8 ; 32 et 64 coûtent plus de mémoire sans mieux faire */
 static int q_head, q_count, q_on;
 static pthread_mutex_t q_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t q_cv = PTHREAD_COND_INITIALIZER;

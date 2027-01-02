@@ -195,3 +195,19 @@ images ignorées, sans que le test le dise (« bit-exact » sur les seules image
 Les chemins rapides de la MC ne changent pas : ces cas passent par la boucle générique. Ils sont
 donc exacts mais pas optimisés (jusqu'à 72 lectures par pixel).
 Corrigé aussi : relecture avec la mauvaise géométrie quand la taille change entre deux trames en vol.
+
+## 2 janvier 2027 : mesures sur RTX 2060 (portable, P0, 75 à 80 W)
+
+Commande : `test_recon -play -fast -t 4`, temps mur de tout le programme, comparé à `dav1d` (12 fils).
+
+- **Remplissage des niveaux (`AV1GPU_FILL`) : perdant**, désactivé par défaut. L'inter étalé dans les
+  niveaux étroits passe de 329 à 629 µs/image en 1080p et de 1220 à 2061 en 4K ; les niveaux, eux, ne
+  raccourcissent pas.
+- **Dépendances intra exactes : gagnant** (17,5 -> 7,8 étapes en 1080p, 45,8 -> 17,5 en 4K).
+- **File de lecture de 8 à 16 éléments** : le décodage entropique d'une grosse image (10 à 30 ms sur un
+  seul fil, environ 70 fois par vidéo) arrêtait le GPU, soit 0,3 ms/image en moyenne. 16 : +8 % en 1080p.
+- Plus de fils (`-t`, `-pw`) ne change rien.
+- Attention au bridage : après une sortie de veille, la carte est restée en P5 (27 W, mémoire à 810 MHz)
+  et tout était 3 fois plus lent. Vérifier `nvidia-smi --query-gpu=pstate,clocks.mem --format=csv` en charge.
+
+`AV1GPU_GAPS=µs` (avec `AV1GPU_GPROF=1`) liste les temps morts du GPU et les attentes de dav1d.
